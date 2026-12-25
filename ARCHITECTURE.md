@@ -63,10 +63,10 @@ flowchart TD
 ## 3. Component Responsibilities
 
 ### Frontend Responsibilities (`apps/web`)
-- **Implemented (Modules 01 & 05 Stage 5.3):**
-  - Render a mobile-first, accessible Match Centre shell with a lightweight light-mode palette and emerald pitch accents.
-  - Dynamically verify backend health via `/api/health` and load persisted match data via `/api/matches`, `/api/matches/:id/scorecard`, and `/api/matches/:id/players`.
-  - Maintain a single `useMatchSocket` WebSocket connection per active match with `lastSeq` recovery, exponential backoff + random jitter, browser `offline`/`online` handling, duplicate-sequence filtering, and REST reconciliation on reconnect.
+- **Implemented (Modules 01, 05 Stage 5.3 & 06 Stage 6.3):**
+  - Render a mobile-first, accessible Match Centre shell with a lightweight light-mode palette and emerald pitch accents, plus `/login` and `/signup` JWT session flows (`AuthProvider`), over predictions + My Predictions (`#predictions`), and paginated match leaderboard (`#leaderboard`).
+  - Dynamically verify backend health via `/api/health` and load persisted match, prediction, and leaderboard data via `/api/matches/*` and `/api/predictions/*`.
+  - Maintain a single `useMatchSocket` WebSocket connection per active match with `lastSeq` recovery, `prediction_over_scored` live refresh handling, exponential backoff + random jitter, browser `offline`/`online` handling, duplicate-sequence filtering, and REST reconciliation on reconnect.
   - Explicitly distinguish API connectivity, WebSocket stream status, and match status so users never see fabricated scores.
 - **Proposed (Future Modules):**
   - Maintain a single resilient WebSocket connection per active tab with exponential backoff and `lastSeq` tracking.

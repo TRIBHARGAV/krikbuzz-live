@@ -5,6 +5,7 @@ import type {
   WsBallDeliveryMessage,
   WsClientMessage,
   WsMatchStatusMessage,
+  WsPredictionOverScoredMessage,
   WsServerMessage,
 } from '@krikbuzz/shared';
 import {
@@ -27,6 +28,7 @@ export interface UseMatchSocketOptions {
   enabled?: boolean;
   onBallDelivery?: (message: WsBallDeliveryMessage) => void;
   onMatchStatus?: (message: WsMatchStatusMessage) => void;
+  onPredictionOverScored?: (message: WsPredictionOverScoredMessage) => void;
   onReconcileNeeded?: (lastSeq: number) => void;
 }
 
@@ -44,6 +46,7 @@ export function useMatchSocket({
   enabled = true,
   onBallDelivery,
   onMatchStatus,
+  onPredictionOverScored,
   onReconcileNeeded,
 }: UseMatchSocketOptions): UseMatchSocketResult {
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('idle');
@@ -59,6 +62,7 @@ export function useMatchSocket({
 
   const onBallDeliveryRef = useRef(onBallDelivery);
   const onMatchStatusRef = useRef(onMatchStatus);
+  const onPredictionOverScoredRef = useRef(onPredictionOverScored);
   const onReconcileNeededRef = useRef(onReconcileNeeded);
 
   useEffect(() => {
@@ -68,8 +72,9 @@ export function useMatchSocket({
   useEffect(() => {
     onBallDeliveryRef.current = onBallDelivery;
     onMatchStatusRef.current = onMatchStatus;
+    onPredictionOverScoredRef.current = onPredictionOverScored;
     onReconcileNeededRef.current = onReconcileNeeded;
-  }, [onBallDelivery, onMatchStatus, onReconcileNeeded]);
+  }, [onBallDelivery, onMatchStatus, onPredictionOverScored, onReconcileNeeded]);
 
   const syncSeq = useCallback((seq: number) => {
     if (seq > lastSeqRef.current) {
@@ -245,6 +250,12 @@ export function useMatchSocket({
           case 'match_status':
             if (msg.matchId === matchId) {
               onMatchStatusRef.current?.(msg);
+            }
+            break;
+
+          case 'prediction_over_scored':
+            if (msg.matchId === matchId) {
+              onPredictionOverScoredRef.current?.(msg);
             }
             break;
 

@@ -2,34 +2,51 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type {
+  MatchLeaderboardResponse,
   MatchPlayersResponse,
+  MatchPredictionStatsResponse,
   MatchScorecardResponse,
+  PredictionBucket,
+  PredictionRecord,
   WsBallDeliveryMessage,
   WsMatchStatusMessage,
+  WsPredictionOverScoredMessage,
 } from '@krikbuzz/shared';
+import { useAuthSession } from '@/components/AuthProvider';
 import { ConnectionErrorState } from '@/components/ConnectionErrorState';
+import { LeaderboardCard } from '@/components/LeaderboardCard';
 import { LiveScoreboardCard } from '@/components/LiveScoreboardCard';
 import { MatchEmptyState } from '@/components/MatchEmptyState';
 import { Navbar } from '@/components/Navbar';
+import { OverPredictionsCard } from '@/components/OverPredictionsCard';
 import { ScoreboardSkeleton } from '@/components/ScoreboardSkeleton';
 import { Badge } from '@/components/ui/badge';
 import { useBackendHealth } from '@/hooks/useBackendHealth';
 import { useMatchSocket } from '@/hooks/useMatchSocket';
 import {
+  ApiError,
   fetchMatchBallsSince,
   fetchMatches,
+  fetchMatchLeaderboard,
   fetchMatchPlayers,
+  fetchMatchPredictionStats,
   fetchMatchScorecard,
+  fetchMyPredictions,
+  submitPredictionApi,
 } from '@/lib/api';
 import {
   applyBallDeliveryToScorecard,
   applyMatchStatusToScorecard,
+  getOverPredictionWindow,
   mergeMissedBallsIntoScorecard,
 } from '@/lib/matchState';
+
+const LEADERBOARD_PAGE_SIZE = 10;
 
 export function MatchCentreShell() {
   const { status, errorMessage, lastCheckedAt, isRetrying, retry } =
     useBackendHealth();
+  const { user, token, handleUnauthorized, sessionNotice } = useAuthSession();
 
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
   const [scorecard, setScorecard] = useState<MatchScorecardResponse | null>(
@@ -42,6 +59,31 @@ export function MatchCentreShell() {
   const [matchLoadError, setMatchLoadError] = useState<string | null>(null);
   const [matchLoadAttempt, setMatchLoadAttempt] = useState(0);
   const [isRefreshingMatch, setIsRefreshingMatch] = useState(false);
+
+  // Prediction & Leaderboard state
+  const [selectedOver, setSelectedOver] = useState<number | null>(null);
+  const [myPredictions, setMyPredictions] = useState<PredictionRecord[]>([]);
+  const [myPredictionsLoading, setMyPredictionsLoading] = useState(false);
+  const [myPredictionsError, setMyPredictionsError] = useState<string | null>(
+    null,
+  );
+  const [overStats, setOverStats] =
+    useState<MatchPredictionStatsResponse | null>(null);
+  const [isSubmittingPrediction, setIsSubmittingPrediction] = useState(false);
+  const [submitPredictionError, setSubmitPredictionError] = useState<
+    string | null
+  >(null);
+  const [submitPredictionSuccess, setSubmitPredictionSuccess] = useState<
+    string | null
+  >(null);
+
+  const [leaderboardData, setLeaderboardData] =
+    useState<MatchLeaderboardResponse | null>(null);
+  const [leaderboardOffset, setLeaderboardOffset] = useState(0);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [lastScoredEvent, setLastScoredEvent] =
+    useState<WsPredictionOverScoredMessage | null>(null);
 
   useEffect(() => {
     if (status !== 'connected') {
@@ -102,6 +144,212 @@ export function MatchCentreShell() {
     };
   }, [status, matchLoadAttempt]);
 
+  const loadLeaderboard = useCallback(
+    async (matchId: string, offset: number, signal?: AbortSignal) => {
+      setLeaderboardLoading(true);
+      setLeaderboardError(null);
+      try {
+        const data = await fetchMatchLeaderboard(
+          matchId,
+          { limit: LEADERBOARD_PAGE_SIZE, offset },
+          signal,
+        );
+        if (signal?.aborted) {
+          return;
+        }
+        setLeaderboardData(data);
+      } catch (err) {
+        if (signal?.aborted) {
+          return;
+        }
+        setLeaderboardError(
+          err instanceof Error ? err.message : 'Unable to load leaderboard',
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLeaderboardLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const loadMyPredictions = useCallback(
+    async (matchId: string, authToken: string, signal?: AbortSignal) => {
+      setMyPredictionsLoading(true);
+      setMyPredictionsError(null);
+      try {
+        const res = await fetchMyPredictions(matchId, authToken, signal);
+        if (signal?.aborted) {
+          return;
+        }
+        setMyPredictions(res.predictions);
+      } catch (err) {
+        if (signal?.aborted) {
+          return;
+        }
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          setMyPredictions([]);
+          return;
+        }
+        setMyPredictionsError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load your predictions',
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setMyPredictionsLoading(false);
+        }
+      }
+    },
+    [handleUnauthorized],
+  );
+
+  const loadOverStats = useCallback(
+    async (
+      matchId: string,
+      inningsNumber: number,
+      overNumber: number,
+      signal?: AbortSignal,
+    ) => {
+      try {
+        const stats = await fetchMatchPredictionStats(
+          matchId,
+          { inningsNumber, overNumber },
+          signal,
+        );
+        if (!signal?.aborted) {
+          setOverStats(stats);
+        }
+      } catch {
+        // Crowd stats are supplementary; keep existing stats on transient error.
+      }
+    },
+    [],
+  );
+
+  // Load leaderboard whenever match or pagination offset changes
+  useEffect(() => {
+    if (status !== 'connected' || !selectedMatchId) {
+      return;
+    }
+    const matchId = selectedMatchId;
+    const controller = new AbortController();
+
+    async function fetchLeaderboardEffect(): Promise<void> {
+      try {
+        const data = await fetchMatchLeaderboard(
+          matchId,
+          { limit: LEADERBOARD_PAGE_SIZE, offset: leaderboardOffset },
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          return;
+        }
+        setLeaderboardData(data);
+        setLeaderboardError(null);
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setLeaderboardError(
+          err instanceof Error ? err.message : 'Unable to load leaderboard',
+        );
+      }
+    }
+
+    void fetchLeaderboardEffect();
+    return () => {
+      controller.abort();
+    };
+  }, [status, selectedMatchId, leaderboardOffset]);
+
+  // Load user's predictions when signed in & match is active
+  useEffect(() => {
+    if (status !== 'connected' || !selectedMatchId || !token) {
+      return;
+    }
+    const matchId = selectedMatchId;
+    const authToken = token;
+    const controller = new AbortController();
+
+    async function fetchMyPredictionsEffect(): Promise<void> {
+      try {
+        const res = await fetchMyPredictions(
+          matchId,
+          authToken,
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          return;
+        }
+        setMyPredictions(res.predictions);
+        setMyPredictionsError(null);
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          setMyPredictions([]);
+          return;
+        }
+        setMyPredictionsError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load your predictions',
+        );
+      }
+    }
+
+    void fetchMyPredictionsEffect();
+    return () => {
+      controller.abort();
+    };
+  }, [status, selectedMatchId, token, handleUnauthorized]);
+
+  const effectiveInnings = scorecard?.currentInningsNumber ?? 1;
+  const effectiveOver = scorecard
+    ? (() => {
+        const win = getOverPredictionWindow(scorecard);
+        return selectedOver !== null && win.upcomingOvers.includes(selectedOver)
+          ? selectedOver
+          : (win.upcomingOvers[0] ?? win.currentOver);
+      })()
+    : null;
+
+  // Load crowd stats for the selected over
+  useEffect(() => {
+    if (status !== 'connected' || !selectedMatchId || effectiveOver === null) {
+      return;
+    }
+    const matchId = selectedMatchId;
+    const overNum = effectiveOver;
+    const controller = new AbortController();
+
+    async function fetchOverStatsEffect(): Promise<void> {
+      try {
+        const stats = await fetchMatchPredictionStats(
+          matchId,
+          { inningsNumber: effectiveInnings, overNumber: overNum },
+          controller.signal,
+        );
+        if (!controller.signal.aborted) {
+          setOverStats(stats);
+        }
+      } catch {
+        // Crowd stats are supplementary; keep existing stats on transient error.
+      }
+    }
+
+    void fetchOverStatsEffect();
+    return () => {
+      controller.abort();
+    };
+  }, [status, selectedMatchId, effectiveInnings, effectiveOver]);
+
   const matchLoading = status === 'connected' && !matchLoaded && !matchLoadError;
 
   const retryLoadMatchData = useCallback(() => {
@@ -125,13 +373,18 @@ export function MatchCentreShell() {
         const merged = mergeMissedBallsIntoScorecard(card, missed.balls);
         setScorecard(merged);
         setPlayersData(players);
+
+        await loadLeaderboard(selectedMatchId, leaderboardOffset);
+        if (token) {
+          await loadMyPredictions(selectedMatchId, token);
+        }
       } catch {
         // Keep current UI state if a background reconciliation fails transiently.
       } finally {
         setIsRefreshingMatch(false);
       }
     },
-    [selectedMatchId],
+    [selectedMatchId, leaderboardOffset, token, loadLeaderboard, loadMyPredictions],
   );
 
   const handleBallDelivery = useCallback((msg: WsBallDeliveryMessage) => {
@@ -142,6 +395,20 @@ export function MatchCentreShell() {
     setScorecard((prev) => applyMatchStatusToScorecard(prev, msg));
   }, []);
 
+  const handlePredictionOverScored = useCallback(
+    (msg: WsPredictionOverScoredMessage) => {
+      setLastScoredEvent(msg);
+      if (!selectedMatchId) {
+        return;
+      }
+      void loadLeaderboard(selectedMatchId, leaderboardOffset);
+      if (token) {
+        void loadMyPredictions(selectedMatchId, token);
+      }
+    },
+    [selectedMatchId, leaderboardOffset, token, loadLeaderboard, loadMyPredictions],
+  );
+
   const { wsStatus, lastSeq, lastError, reconnectAttempt, syncSeq } =
     useMatchSocket({
       matchId: selectedMatchId,
@@ -149,6 +416,7 @@ export function MatchCentreShell() {
       enabled: status === 'connected' && Boolean(selectedMatchId),
       onBallDelivery: handleBallDelivery,
       onMatchStatus: handleMatchStatus,
+      onPredictionOverScored: handlePredictionOverScored,
       onReconcileNeeded: (seq) => {
         void reconcileWithRest(seq);
       },
@@ -168,6 +436,59 @@ export function MatchCentreShell() {
     void reconcileWithRest(lastSeq);
   }, [selectedMatchId, reconcileWithRest, lastSeq, retry]);
 
+  const handleSubmitPrediction = useCallback(
+    async (
+      inningsNumber: number,
+      overNumber: number,
+      bucket: PredictionBucket,
+    ) => {
+      if (!selectedMatchId || !token) {
+        return;
+      }
+      setSubmitPredictionError(null);
+      setSubmitPredictionSuccess(null);
+      setIsSubmittingPrediction(true);
+
+      try {
+        const res = await submitPredictionApi(
+          {
+            matchId: selectedMatchId,
+            inningsNumber,
+            overNumber,
+            bucket,
+          },
+          token,
+        );
+        setMyPredictions((prev) => [...prev, res.prediction]);
+        setSubmitPredictionSuccess(
+          `Locked in ${bucket} for Over ${overNumber}!`,
+        );
+        void loadOverStats(selectedMatchId, inningsNumber, overNumber);
+        void loadLeaderboard(selectedMatchId, leaderboardOffset);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        setSubmitPredictionError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to submit prediction right now.',
+        );
+      } finally {
+        setIsSubmittingPrediction(false);
+      }
+    },
+    [
+      selectedMatchId,
+      token,
+      handleUnauthorized,
+      loadOverStats,
+      loadLeaderboard,
+      leaderboardOffset,
+    ],
+  );
+
   return (
     <div className="flex min-h-screen flex-col bg-[#f7f8fa] text-slate-900">
       <Navbar apiStatus={status} />
@@ -181,7 +502,7 @@ export function MatchCentreShell() {
           <div className="mb-6 flex flex-col gap-3 border-b border-slate-200/90 pb-6 sm:flex-row sm:items-end sm:justify-between">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="default">Module 05 Live Stream</Badge>
+                <Badge variant="default">Module 06 Live Centre</Badge>
                 <Badge variant="muted">
                   {scorecard ? `Match: ${scorecard.match.id}` : 'Awaiting Match'}
                 </Badge>
@@ -194,10 +515,20 @@ export function MatchCentreShell() {
               </h1>
               <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
                 Mobile-first real-time cricket match centre powered by Supabase
-                PostgreSQL and live WebSocket delivery with sequence replay.
+                PostgreSQL, live WebSocket delivery, over predictions, and live
+                leaderboard rankings.
               </p>
             </div>
           </div>
+
+          {sessionNotice ? (
+            <div
+              role="status"
+              className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+            >
+              {sessionNotice}
+            </div>
+          ) : null}
 
           {/* API Checking */}
           {status === 'checking' ? (
@@ -253,16 +584,51 @@ export function MatchCentreShell() {
           !matchLoading &&
           !matchLoadError &&
           scorecard ? (
-            <LiveScoreboardCard
-              scorecard={scorecard}
-              playersData={playersData}
-              wsStatus={wsStatus}
-              reconnectAttempt={reconnectAttempt}
-              lastSeq={lastSeq}
-              wsError={lastError}
-              onRefresh={handleManualSync}
-              isRefreshing={isRefreshingMatch}
-            />
+            <div className="space-y-8">
+              <LiveScoreboardCard
+                scorecard={scorecard}
+                playersData={playersData}
+                wsStatus={wsStatus}
+                reconnectAttempt={reconnectAttempt}
+                lastSeq={lastSeq}
+                wsError={lastError}
+                onRefresh={handleManualSync}
+                isRefreshing={isRefreshingMatch}
+              />
+
+              <OverPredictionsCard
+                scorecard={scorecard}
+                user={user}
+                myPredictions={token ? myPredictions : []}
+                myPredictionsLoading={myPredictionsLoading}
+                myPredictionsError={myPredictionsError}
+                overStats={overStats}
+                lastScoredEvent={lastScoredEvent}
+                selectedOver={selectedOver}
+                onSelectOver={(over) => {
+                  setSelectedOver(over);
+                  setSubmitPredictionError(null);
+                  setSubmitPredictionSuccess(null);
+                }}
+                onSubmitPrediction={handleSubmitPrediction}
+                isSubmitting={isSubmittingPrediction}
+                submitError={submitPredictionError}
+                submitSuccess={submitPredictionSuccess}
+              />
+
+              <LeaderboardCard
+                leaderboardData={leaderboardData}
+                currentUserId={user?.id ?? null}
+                loading={leaderboardLoading}
+                error={leaderboardError}
+                onPageChange={(nextOffset) => setLeaderboardOffset(nextOffset)}
+                onRefresh={() => {
+                  if (selectedMatchId) {
+                    void loadLeaderboard(selectedMatchId, leaderboardOffset);
+                  }
+                }}
+              />
+            </div>
           ) : null}
         </section>
       </main>

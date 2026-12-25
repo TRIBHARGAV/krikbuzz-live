@@ -150,3 +150,53 @@ export function mergeMissedBallsIntoScorecard(
     recentBalls: mergedBalls,
   };
 }
+
+export interface OverPredictionWindow {
+  inningsNumber: number;
+  currentOver: number;
+  hasBallInCurrentOver: boolean;
+  isMatchClosed: boolean;
+  upcomingOvers: number[];
+}
+
+export function getOverPredictionWindow(
+  scorecard: MatchScorecardResponse,
+  maxOvers = 20,
+): OverPredictionWindow {
+  const inningsNumber = scorecard.currentInningsNumber;
+  const legalBalls = scorecard.currentInnings?.legalBalls ?? 0;
+  const currentOver = Math.floor(legalBalls / 6) + 1;
+  const hasBallInCurrentOver =
+    legalBalls % 6 > 0 ||
+    scorecard.recentBalls.some(
+      (b) =>
+        b.inningsId === scorecard.currentInnings?.id &&
+        b.overNumber === currentOver,
+    );
+  const isMatchClosed =
+    scorecard.status === 'completed' ||
+    (scorecard.currentInnings?.wickets ?? 0) >= 10;
+
+  if (isMatchClosed) {
+    return {
+      inningsNumber,
+      currentOver,
+      hasBallInCurrentOver,
+      isMatchClosed,
+      upcomingOvers: [],
+    };
+  }
+
+  const firstOpenOver = hasBallInCurrentOver ? currentOver + 1 : currentOver;
+  const upcomingOvers = [firstOpenOver, firstOpenOver + 1, firstOpenOver + 2].filter(
+    (over) => over <= maxOvers,
+  );
+
+  return {
+    inningsNumber,
+    currentOver,
+    hasBallInCurrentOver,
+    isMatchClosed,
+    upcomingOvers,
+  };
+}

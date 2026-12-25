@@ -1,11 +1,31 @@
 import type {
+  AuthResponse,
   HealthResponse,
+  LoginRequest,
   MatchBallsResponse,
   MatchDetailResponse,
+  MatchLeaderboardResponse,
   MatchListResponse,
   MatchPlayersResponse,
+  MatchPredictionStatsResponse,
   MatchScorecardResponse,
+  SignupRequest,
+  SubmitPredictionRequest,
+  SubmitPredictionResponse,
+  UserPredictionsResponse,
 } from '@krikbuzz/shared';
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
 
 function isHealthResponse(payload: unknown): payload is HealthResponse {
   if (typeof payload !== 'object' || payload === null) {
@@ -15,25 +35,65 @@ function isHealthResponse(payload: unknown): payload is HealthResponse {
   return record.status === 'ok';
 }
 
-async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+async function parseErrorResponse(response: Response): Promise<ApiError> {
+  try {
+    const body = (await response.json()) as {
+      error?: { code?: string; message?: string };
+      message?: string;
+    };
+    const code = body.error?.code ?? `HTTP_${response.status}`;
+    const message =
+      body.error?.message ??
+      body.message ??
+      `API responded with HTTP ${response.status}`;
+    return new ApiError(response.status, code, message);
+  } catch {
+    return new ApiError(
+      response.status,
+      `HTTP_${response.status}`,
+      `API responded with HTTP ${response.status}`,
+    );
+  }
+}
+
+async function requestJson<T>(
+  url: string,
+  options: {
+    method?: 'GET' | 'POST';
+    body?: unknown;
+    token?: string | null;
+    signal?: AbortSignal;
+  } = {},
+): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+
   const response = await fetch(url, {
-    method: 'GET',
-    headers: {
-      Accept: 'application/json',
-    },
+    method: options.method ?? 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     cache: 'no-store',
-    signal,
+    signal: options.signal,
   });
 
   if (!response.ok) {
-    throw new Error(`API responded with HTTP ${response.status}`);
+    throw await parseErrorResponse(response);
   }
 
   return (await response.json()) as T;
 }
 
-export async function fetchApiHealth(signal?: AbortSignal): Promise<HealthResponse> {
-  const data = await fetchJson<unknown>('/api/health', signal);
+export async function fetchApiHealth(
+  signal?: AbortSignal,
+): Promise<HealthResponse> {
+  const data = await requestJson<unknown>('/api/health', { signal });
   if (!isHealthResponse(data)) {
     throw new Error('Unexpected payload returned by /api/health');
   }
@@ -43,16 +103,16 @@ export async function fetchApiHealth(signal?: AbortSignal): Promise<HealthRespon
 export async function fetchMatches(
   signal?: AbortSignal,
 ): Promise<MatchListResponse> {
-  return fetchJson<MatchListResponse>('/api/matches', signal);
+  return requestJson<MatchListResponse>('/api/matches', { signal });
 }
 
 export async function fetchMatchDetail(
   matchId: string,
   signal?: AbortSignal,
 ): Promise<MatchDetailResponse> {
-  return fetchJson<MatchDetailResponse>(
+  return requestJson<MatchDetailResponse>(
     `/api/matches/${encodeURIComponent(matchId)}`,
-    signal,
+    { signal },
   );
 }
 
@@ -60,9 +120,9 @@ export async function fetchMatchScorecard(
   matchId: string,
   signal?: AbortSignal,
 ): Promise<MatchScorecardResponse> {
-  return fetchJson<MatchScorecardResponse>(
+  return requestJson<MatchScorecardResponse>(
     `/api/matches/${encodeURIComponent(matchId)}/scorecard`,
-    signal,
+    { signal },
   );
 }
 
@@ -72,9 +132,9 @@ export async function fetchMatchBallsSince(
   signal?: AbortSignal,
 ): Promise<MatchBallsResponse> {
   const safeSince = Math.max(0, Math.floor(since));
-  return fetchJson<MatchBallsResponse>(
+  return requestJson<MatchBallsResponse>(
     `/api/matches/${encodeURIComponent(matchId)}/balls?since=${safeSince}`,
-    signal,
+    { signal },
   );
 }
 
@@ -82,8 +142,82 @@ export async function fetchMatchPlayers(
   matchId: string,
   signal?: AbortSignal,
 ): Promise<MatchPlayersResponse> {
-  return fetchJson<MatchPlayersResponse>(
+  return requestJson<MatchPlayersResponse>(
     `/api/matches/${encodeURIComponent(matchId)}/players`,
-    signal,
+    { signal },
+  );
+}
+
+export async function loginUser(payload: LoginRequest): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/api/auth/login', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function signupUser(payload: SignupRequest): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/api/auth/signup', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function submitPredictionApi(
+  payload: SubmitPredictionRequest,
+  token: string,
+): Promise<SubmitPredictionResponse> {
+  return requestJson<SubmitPredictionResponse>('/api/predictions', {
+    method: 'POST',
+    body: payload,
+    token,
+  });
+}
+
+export async function fetchMyPredictions(
+  matchId: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<UserPredictionsResponse> {
+  return requestJson<UserPredictionsResponse>(
+    `/api/predictions/me?matchId=${encodeURIComponent(matchId)}`,
+    { token, signal },
+  );
+}
+
+export async function fetchMatchPredictionStats(
+  matchId: string,
+  filters?: { inningsNumber?: number; overNumber?: number },
+  signal?: AbortSignal,
+): Promise<MatchPredictionStatsResponse> {
+  const params = new URLSearchParams();
+  if (filters?.inningsNumber !== undefined) {
+    params.set('inningsNumber', String(filters.inningsNumber));
+  }
+  if (filters?.overNumber !== undefined) {
+    params.set('overNumber', String(filters.overNumber));
+  }
+  const qs = params.toString();
+  return requestJson<MatchPredictionStatsResponse>(
+    `/api/predictions/${encodeURIComponent(matchId)}/stats${qs ? `?${qs}` : ''}`,
+    { signal },
+  );
+}
+
+export async function fetchMatchLeaderboard(
+  matchId: string,
+  options: { limit?: number; offset?: number } = {},
+  signal?: AbortSignal,
+): Promise<MatchLeaderboardResponse> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) {
+    params.set('limit', String(options.limit));
+  }
+  if (options.offset !== undefined) {
+    params.set('offset', String(options.offset));
+  }
+  const qs = params.toString();
+  return requestJson<MatchLeaderboardResponse>(
+    `/api/predictions/${encodeURIComponent(matchId)}/leaderboard${qs ? `?${qs}` : ''}`,
+    { signal },
   );
 }

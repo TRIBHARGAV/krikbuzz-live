@@ -1,14 +1,17 @@
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import {
   LayoutGrid,
+  LogOut,
   Menu,
   MessageSquare,
   Target,
   Trophy,
   X,
 } from 'lucide-react';
+import { useAuthSession } from '@/components/AuthProvider';
 import { ConnectionStatusBadge } from '@/components/ConnectionStatusBadge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -35,14 +38,14 @@ const NAV_ITEMS: NavSectionItem[] = [
     id: 'predictions',
     label: 'Predictions',
     href: '#predictions',
-    active: false,
+    active: true,
     icon: Target,
   },
   {
     id: 'leaderboard',
     label: 'Leaderboard',
     href: '#leaderboard',
-    active: false,
+    active: true,
     icon: Trophy,
   },
   {
@@ -60,6 +63,7 @@ interface NavbarProps {
 
 export function Navbar({ apiStatus }: NavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { user, isReady, logout } = useAuthSession();
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-xs">
@@ -135,9 +139,42 @@ export function Navbar({ apiStatus }: NavbarProps) {
           })}
         </nav>
 
-        {/* Status Indicator + Mobile Menu Toggle */}
+        {/* Status Indicator + Auth Controls + Mobile Menu Toggle */}
         <div className="flex shrink-0 items-center gap-2">
           <ConnectionStatusBadge status={apiStatus} />
+          {isReady ? (
+            user ? (
+              <div className="hidden items-center gap-2 sm:flex">
+                <Badge variant={user.role === 'admin' ? 'emerald' : 'muted'}>
+                  {user.name} ({user.role})
+                </Badge>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={logout}
+                  aria-label="Sign out"
+                >
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sign out</span>
+                </Button>
+              </div>
+            ) : (
+              <div className="hidden items-center gap-1.5 sm:flex">
+                <Link
+                  href="/login"
+                  className="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Sign in
+                </Link>
+                <Link
+                  href="/signup"
+                  className="inline-flex h-8 items-center rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800"
+                >
+                  Sign up
+                </Link>
+              </div>
+            )
+          ) : null}
           <Button
             variant="outline"
             size="icon"
@@ -200,6 +237,44 @@ export function Navbar({ apiStatus }: NavbarProps) {
             );
           })}
         </ul>
+        {isReady ? (
+          <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+            {user ? (
+              <>
+                <Badge variant={user.role === 'admin' ? 'emerald' : 'muted'}>
+                  {user.name} ({user.role})
+                </Badge>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    logout();
+                    setMobileMenuOpen(false);
+                  }}
+                >
+                  Sign out
+                </Button>
+              </>
+            ) : (
+              <div className="flex w-full items-center gap-2">
+                <Link
+                  href="/login"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="inline-flex flex-1 items-center justify-center rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+                >
+                  Sign in
+                </Link>
+                <Link
+                  href="/signup"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="inline-flex flex-1 items-center justify-center rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white"
+                >
+                  Sign up
+                </Link>
+              </div>
+            )}
+          </div>
+        ) : null}
       </nav>
     </header>
   );

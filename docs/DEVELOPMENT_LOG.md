@@ -173,4 +173,36 @@
   - `GET /api/predictions/:matchId/leaderboard?limit=&offset=` using single-query `ROW_NUMBER()` ranking, `COUNT(*) OVER()` pagination, and deterministic tie-breaking (`total_points DESC`, `scored_predictions_count DESC`, earliest prediction `MIN(created_at) ASC`, `user_id ASC`).
   - `WsPredictionOverScoredMessage` (`type: 'prediction_over_scored'`) emitted via `WebSocketHub.broadcastPredictionOverScored` strictly after transaction commit and only when `scoredCount > 0`, with non-fatal WS error isolation.
 - **Remaining Work & Next Stage:**
-  - **Stage 6.3:** Frontend auth, over prediction, and live leaderboard UI.
+  - **Stage 6.3:** Completed below.
+  - **Stage 6.4:** Module 06 end-to-end verification and hardening (if scheduled) or Module 07 (Fan Chat & AI Moderation).
+
+---
+
+## 2026-12-25 — Module 06, Stage 6.3: Frontend Prediction & Leaderboard Implementation
+
+- **Objective:** Build frontend authentication pages (`/login`, `/signup`), JWT session management, over predictions + My Predictions UI, paginated leaderboard UI, and real-time `prediction_over_scored` WebSocket refresh.
+- **Files Created:**
+  - `apps/web/src/lib/auth.ts`
+  - `apps/web/src/components/AuthProvider.tsx`
+  - `apps/web/src/app/login/page.tsx`
+  - `apps/web/src/app/signup/page.tsx`
+  - `apps/web/src/components/OverPredictionsCard.tsx`
+  - `apps/web/src/components/LeaderboardCard.tsx`
+  - `apps/web/tests/predictionsAndLeaderboard.unit.test.tsx`
+- **Files Modified:**
+  - `apps/web/src/app/layout.tsx`
+  - `apps/web/src/components/Navbar.tsx`
+  - `apps/web/src/lib/api.ts`
+  - `apps/web/src/lib/matchState.ts`
+  - `apps/web/src/hooks/useMatchSocket.ts`
+  - `apps/web/src/components/MatchCentreShell.tsx`
+  - `README.md`
+  - `ARCHITECTURE.md`
+  - `docs/DEVELOPMENT_LOG.md`
+- **Features Implemented:**
+  - Client-side JWT session persistence with proactive `exp` expiration detection and 401 session-expiry handling.
+  - Over prediction selector (`0-5`, `6-10`, `11+`) with upcoming-over windowing, over-start lock enforcement, duplicate-prediction prevention, and crowd split stats.
+  - My Predictions table with pending/scored status and total earned points, plus paginated Leaderboard highlighting the signed-in fan.
+  - Live refresh of My Predictions and Leaderboard upon `prediction_over_scored` WebSocket events and REST reconciliation on reconnect.
+- **Remaining Work & Next Stage:**
+  - **Next Stage:** Module 06 Stage 6.4 (or Module 07 — Fan Chat & AI Moderation).

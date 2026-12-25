@@ -2,8 +2,8 @@
 
 **Krikbuzz Live** is a mobile-first, real-time cricket match centre engineered to deliver low-latency ball-by-ball updates, live fan engagement, and AI-assisted match insights for large concurrent audiences.
 
-> **Current Stage:** **Module 06, Stage 6.2 — Leaderboard API & Real-Time Prediction Updates** (Complete alongside Modules 01–05 and Stage 6.1).
-> Stage 6.3+ (frontend prediction/leaderboard UI, fan chat, Redis Pub/Sub, and Gemini AI pipelines) are deferred to upcoming stages/modules.
+> **Current Stage:** **Module 06, Stage 6.3 — Frontend Prediction & Leaderboard Implementation** (Complete alongside Modules 01–05 and Stages 6.1–6.2).
+> Stage 6.4+ (Module 06 end-to-end verification, fan chat, Redis Pub/Sub, and Gemini AI pipelines) are deferred to upcoming stages/modules.
 
 ---
 
@@ -420,13 +420,13 @@ npm run auth:create-admin
 - [x] Unit, live Supabase integration, and E2E tests across Modules 01–05 (including `module05.e2e.integration.test.ts` and frontend `matchCentre.unit.test.tsx`)
 
 ### Product Roadmap (Upcoming Modules)
-- [x] 1. Authentication with fan and admin roles (Backend API, JWT & RBAC complete; frontend auth UI in upcoming module)
+- [x] 1. Authentication with fan and admin roles (Backend API, JWT & RBAC, and frontend `/login` + `/signup` session UI complete)
 - [x] 2. Live cricket scoreboard (REST scorecard/players + live WebSocket updates)
 - [x] 3. Continuous ball-by-ball simulator
 - [x] 4. WebSocket-based real-time broadcasting
 - [x] 5. Sequence-based missed-ball recovery
-- [x] 6. Over-by-over predictions (Backend API, locking, and idempotent scoring complete; frontend UI in upcoming stage)
-- [x] 7. Live leaderboard (Backend ranked/paginated API & real-time `prediction_over_scored` WS event complete; frontend UI in Stage 6.3)
+- [x] 6. Over-by-over predictions (Backend API, locking, idempotent scoring, and frontend prediction + My Predictions UI complete)
+- [x] 7. Live leaderboard (Backend ranked/paginated API, `prediction_over_scored` WS event, and frontend paginated leaderboard UI complete)
 - [ ] 8. Real-time fan chat
 - [ ] 9. AI chat moderation
 - [ ] 10. AI-generated ball commentary
@@ -476,3 +476,4 @@ In production, **a standard Next.js HTTP rewrite does not automatically handle W
 | Module 05 (5.4) | Assisted with `useMatchSocket` `initialSeq` reconnect hardening, `module05.e2e.integration.test.ts`, and `matchCentre.unit.test.tsx` status/isolation tests | Verified full Simulator -> PostgreSQL -> WS broadcast -> replay -> REST scorecard E2E pipeline, secret scan, and all root checks |
 | Module 06 (6.1) | Assisted with `003_prediction_scoring_status.sql`, `prediction.service.ts`, `prediction.validator.ts`, `prediction.controller.ts`, `prediction.routes.ts`, and unit/integration tests | Verified bucket scoring (`10`/`3`/`0`), over locking, concurrent duplicate handling, idempotent scoring, and all root checks |
 | Module 06 (6.2) | Assisted with `getLeaderboardPage` deterministic tie-breaking/pagination, `GET /api/predictions/:matchId/leaderboard`, `prediction_over_scored` WS event, and unit/integration tests | Verified ranking, tie-breaking, pagination, single-emit post-commit WS delivery, replay continuity, and all root checks |
+| Module 06 (6.3) | Assisted with `/login`, `/signup`, `AuthProvider`, `OverPredictionsCard`, `LeaderboardCard`, `prediction_over_scored` WS handling, and frontend unit tests | Verified auth/prediction/leaderboard UI states, locked-over rules, pagination, secret scan, and `typecheck`/`lint`/`test`/`build` |
