@@ -94,4 +94,27 @@
   - Full workspace suite (`npm run test`): **16/16 test files passed, 80/80 tests passed** (`75` server + `5` web).
   - `npm run typecheck`, `npm run lint`, and `npm run build`: **PASS** (exit `0`).
 - **Remaining Work & Next Stage:**
-  - **Stage 5.4:** Module 05 end-to-end verification and hardening.
+  - **Stage 5.4:** Completed below.
+  - **Module 06:** Over-by-over predictions and live leaderboard.
+
+---
+
+## 2026-12-25 — Module 05, Stage 5.4: End-to-End Verification & Hardening
+
+- **Objective:** Verify the full real-time pipeline end-to-end (`BallSimulator` -> delivery validation -> PostgreSQL commit -> `WebSocketHub` broadcast -> match room isolation -> `lastSeq` replay -> frontend reconciliation -> REST scorecard consistency) and harden client reconnect state.
+- **Files Created:**
+  - `apps/server/tests/module05.e2e.integration.test.ts`
+- **Files Modified:**
+  - `apps/web/src/hooks/useMatchSocket.ts`
+  - `apps/web/tests/matchCentre.unit.test.tsx`
+  - `README.md`
+  - `ARCHITECTURE.md`
+  - `docs/DEVELOPMENT_LOG.md`
+- **Hardening & Verification:**
+  - Fixed `useMatchSocket` so `initialSeq` updates during live deliveries do not reset `seenSeqsRef`, `hasConnectedOnceRef`, or `subscribedMatchRef` (state now resets only on `matchId` change).
+  - Added full E2E integration test verifying multi-client broadcast, illegal vs legal delivery scoring, room isolation, `lastSeq` replay, `match_status` broadcast, and REST `/scorecard` + `/balls?since=` agreement with PostgreSQL.
+  - Added frontend unit coverage for `match_status` updates and mismatched `matchId` isolation.
+  - Confirmed zero backend secrets (`DATABASE_URL`, `JWT_SECRET`, `service_role`, `AIza`) in `apps/web/src` and `apps/web/tests`.
+- **Remaining Work & Next Module:**
+  - **Module 05:** Complete.
+  - **Module 06:** Over-by-over predictions and live leaderboard.

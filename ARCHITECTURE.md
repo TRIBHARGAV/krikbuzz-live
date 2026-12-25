@@ -209,9 +209,9 @@ erDiagram
 
 ---
 
-## 5. WebSocket Architecture (Implemented: Module 05 Stages 5.1–5.2)
+## 5. WebSocket Architecture (Implemented: Module 05)
 
-*Status: Implemented in `apps/server/src/websocket/wsHub.ts` and wired to `demoBallSimulator` in `apps/server/src/server.ts`.*
+*Status: Implemented in `apps/server/src/websocket/wsHub.ts` and wired to `demoBallSimulator` in `apps/server/src/server.ts`, with end-to-end verification in `apps/server/tests/module05.e2e.integration.test.ts`.*
 
 - **Single-Origin Upgrade Routing:** `WebSocketHub` uses `WebSocketServer({ noServer: true })` hooked to `server.on('upgrade', ...)` on `/ws` only (rejecting other paths with `404`). In production, a reverse proxy routes `/ws` HTTP `Upgrade: websocket` requests directly to Express's underlying `http.Server`. Next.js `rewrites()` are strictly for HTTP `/api/*` in development and cannot upgrade WebSockets.
 - **Connection Lifecycle & Safety:**

@@ -51,6 +51,7 @@ export function useMatchSocket({
   const [lastError, setLastError] = useState<string | null>(null);
   const [reconnectAttempt, setReconnectAttempt] = useState<number>(0);
 
+  const initialSeqRef = useRef<number>(initialSeq);
   const lastSeqRef = useRef<number>(initialSeq);
   const seenSeqsRef = useRef<Set<number>>(new Set());
   const hasConnectedOnceRef = useRef<boolean>(false);
@@ -59,6 +60,10 @@ export function useMatchSocket({
   const onBallDeliveryRef = useRef(onBallDelivery);
   const onMatchStatusRef = useRef(onMatchStatus);
   const onReconcileNeededRef = useRef(onReconcileNeeded);
+
+  useEffect(() => {
+    initialSeqRef.current = initialSeq;
+  }, [initialSeq]);
 
   useEffect(() => {
     onBallDeliveryRef.current = onBallDelivery;
@@ -77,8 +82,8 @@ export function useMatchSocket({
     seenSeqsRef.current.clear();
     hasConnectedOnceRef.current = false;
     subscribedMatchRef.current = null;
-    lastSeqRef.current = initialSeq;
-  }, [matchId, initialSeq]);
+    lastSeqRef.current = initialSeqRef.current;
+  }, [matchId]);
 
   useEffect(() => {
     if (!enabled || !matchId) {

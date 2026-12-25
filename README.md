@@ -2,8 +2,8 @@
 
 **Krikbuzz Live** is a mobile-first, real-time cricket match centre engineered to deliver low-latency ball-by-ball updates, live fan engagement, and AI-assisted match insights for large concurrent audiences.
 
-> **Current Stage:** **Module 05, Stage 5.3 — Frontend Live Match Centre & WebSocket Integration** (Complete alongside Modules 01–04 and Stages 5.1–5.2).  
-> Stage 5.4 (Module 05 end-to-end verification & hardening), predictions, fan chat, Redis Pub/Sub, and Gemini AI pipelines are deferred to upcoming stages/modules.
+> **Current Stage:** **Module 05, Stage 5.4 — End-to-End Verification & Hardening** (Module 05 complete alongside Modules 01–04).  
+> Predictions, live leaderboard, fan chat, Redis Pub/Sub, and Gemini AI pipelines are deferred to Module 06+.
 
 ---
 
@@ -401,7 +401,7 @@ npm run auth:create-admin
 - [x] Cricket scoring engine, transactional delivery persistence (`002_delivery_idempotency.sql`), always-live `demo` simulator, and match/scorecard/balls/players read APIs
 - [x] WebSocket hub (`/ws`), Zod client message validation, post-commit `ball_delivery` broadcasting, and gap-free `lastSeq` replay handover (`replay_complete`)
 - [x] Frontend `useMatchSocket` hook (`lastSeq` recovery, exponential backoff + jitter, offline/online handling) and Live Match Centre scoreboard, ball-by-ball feed, and persisted player stats UI
-- [x] Unit, live Supabase integration, and E2E tests across Modules 01–05 (Stages 5.1–5.3)
+- [x] Unit, live Supabase integration, and E2E tests across Modules 01–05 (including `module05.e2e.integration.test.ts` and frontend `matchCentre.unit.test.tsx`)
 
 ### Product Roadmap (Upcoming Modules)
 - [x] 1. Authentication with fan and admin roles (Backend API, JWT & RBAC complete; frontend auth UI in upcoming module)
@@ -457,3 +457,4 @@ In production, **a standard Next.js HTTP rewrite does not automatically handle W
 | Module 04 | Assisted with cricket scoring engine, `002_delivery_idempotency.sql`, `BallSimulator`, match read APIs, and E2E Supabase tests | Verified all delivery rules, transaction rollbacks, advisory locks, and API responses |
 | Module 05 (5.1–5.2) | Assisted with `WebSocketHub` (`/ws`), shared WS contracts, `deliveryReplay.service.ts`, post-commit broadcasting, and replay/handover tests | Verified room isolation, rollback non-broadcast, concurrent replay handover, and live Supabase WS tests |
 | Module 05 (5.3) | Assisted with `useMatchSocket`, `matchState.ts`, `LiveScoreboardCard`, `WsStatusBadge`, and frontend unit/component tests | Verified live API/WS state transitions, duplicate seq prevention, REST reconciliation, and `typecheck`/`lint`/`test`/`build` |
+| Module 05 (5.4) | Assisted with `useMatchSocket` `initialSeq` reconnect hardening, `module05.e2e.integration.test.ts`, and `matchCentre.unit.test.tsx` status/isolation tests | Verified full Simulator -> PostgreSQL -> WS broadcast -> replay -> REST scorecard E2E pipeline, secret scan, and all root checks |

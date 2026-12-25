@@ -268,4 +268,41 @@ describe('Module 05 Stage 5.3 - Frontend Match Centre & WebSocket State', () => 
     expect(scoreboardHtml).toContain('Live Stream');
     expect(scoreboardHtml).toContain('Aarav Mehta (Demo)');
   });
+
+  it('applies match_status updates and ignores mismatched matchId events', () => {
+    const base = makeScorecard(2);
+
+    const statusUpdated = applyMatchStatusToScorecard(base, {
+      type: 'match_status',
+      matchId: 'demo',
+      status: 'completed',
+      currentInnings: 1,
+    });
+    expect(statusUpdated?.status).toBe('completed');
+    expect(statusUpdated?.match.status).toBe('completed');
+
+    const ignoredStatus = applyMatchStatusToScorecard(base, {
+      type: 'match_status',
+      matchId: 'other-match',
+      status: 'completed',
+      currentInnings: 1,
+    });
+    expect(ignoredStatus).toBe(base);
+
+    const ignoredDelivery = applyBallDeliveryToScorecard(base, {
+      type: 'ball_delivery',
+      matchId: 'other-match',
+      seq: 3,
+      ball: makeBall(3, 6),
+      innings: {
+        inningsNumber: 1,
+        totalRuns: 10,
+        wickets: 0,
+        legalBalls: 3,
+        overs: '0.3',
+        currentRunRate: 20,
+      },
+    });
+    expect(ignoredDelivery).toBe(base);
+  });
 });
