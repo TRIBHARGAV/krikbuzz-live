@@ -4,13 +4,14 @@ import { allowedOrigins, env } from './config/env';
 import { logger } from './config/logger';
 import { closeDbPool, isDatabaseConfigured } from './db/client';
 import { demoBallSimulator } from './simulator/ballSimulator';
+import { createWebSocketHub } from './websocket/wsHub';
 
 /**
- * Create the Node.js HTTP server explicitly so future modules can attach
- * native `ws` WebSocket upgrade handling (`server.on('upgrade', ...)`)
- * onto the same HTTP port without changing the server lifecycle.
+ * Create the Node.js HTTP server explicitly and attach the native `ws`
+ * WebSocket hub onto `/ws` on the same HTTP port.
  */
 const server = http.createServer(app);
+const wsHub = createWebSocketHub().attach(server);
 
 let isShuttingDown = false;
 
@@ -29,24 +30,35 @@ function shutdown(signal: NodeJS.Signals): void {
   }, 10_000);
   forceExitTimer.unref();
 
-  server.close((err) => {
-    clearTimeout(forceExitTimer);
-    if (err) {
-      logger.error({ err }, 'Error while closing HTTP server');
-      process.exit(1);
-    }
-    void demoBallSimulator
-      .stop()
-      .then(() => closeDbPool())
-      .then(() => {
-        logger.info('HTTP server closed cleanly');
-        process.exit(0);
-      })
-      .catch((poolErr) => {
-        logger.error({ err: poolErr }, 'Error while closing simulator or PostgreSQL pool');
-        process.exit(1);
+  // Close active WebSocket connections first so server.close() completes promptly.
+  void wsHub
+    .close()
+    .catch((wsErr) => {
+      logger.error({ err: wsErr }, 'Error while closing WebSocket hub');
+    })
+    .finally(() => {
+      server.close((err) => {
+        clearTimeout(forceExitTimer);
+        if (err) {
+          logger.error({ err }, 'Error while closing HTTP server');
+          process.exit(1);
+        }
+        void demoBallSimulator
+          .stop()
+          .then(() => closeDbPool())
+          .then(() => {
+            logger.info('HTTP server closed cleanly');
+            process.exit(0);
+          })
+          .catch((poolErr) => {
+            logger.error(
+              { err: poolErr },
+              'Error while closing simulator or PostgreSQL pool',
+            );
+            process.exit(1);
+          });
       });
-  });
+    });
 }
 
 process.on('SIGINT', () => shutdown('SIGINT'));

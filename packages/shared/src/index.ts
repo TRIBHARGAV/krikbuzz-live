@@ -274,3 +274,90 @@ export interface MatchScorecardResponse {
   recentBalls: BallRecord[];
   players: PlayerRecord[];
 }
+
+// ============================================================================
+// WebSocket Real-Time Contracts (Module 05)
+// ============================================================================
+
+export interface WsSubscribeMessage {
+  type: 'subscribe';
+  matchId: string;
+  lastSeq?: number;
+}
+
+export interface WsUnsubscribeMessage {
+  type: 'unsubscribe';
+  matchId: string;
+}
+
+export interface WsPingMessage {
+  type: 'ping';
+  clientTime?: number;
+}
+
+export type WsClientMessage =
+  | WsSubscribeMessage
+  | WsUnsubscribeMessage
+  | WsPingMessage;
+
+export interface WsConnectedMessage {
+  type: 'connected';
+  clientId: string;
+  serverTime: string;
+}
+
+export interface WsSubscribedMessage {
+  type: 'subscribed';
+  matchId: string;
+  lastSeq?: number;
+}
+
+export interface WsUnsubscribedMessage {
+  type: 'unsubscribed';
+  matchId: string;
+}
+
+export interface WsBallDeliveryMessage {
+  type: 'ball_delivery';
+  matchId: string;
+  seq: number;
+  ball: BallRecord;
+  innings: InningsScoringState;
+}
+
+export interface WsReplayCompleteMessage {
+  type: 'replay_complete';
+  matchId: string;
+  fromSeq: number;
+  toSeq: number;
+  replayedCount: number;
+}
+
+export interface WsMatchStatusMessage {
+  type: 'match_status';
+  matchId: string;
+  status: MatchStatus;
+  currentInnings: number;
+}
+
+export interface WsPongMessage {
+  type: 'pong';
+  serverTime: string;
+  clientTime?: number;
+}
+
+export interface WsErrorMessage {
+  type: 'error';
+  code: string;
+  message: string;
+}
+
+export type WsServerMessage =
+  | WsConnectedMessage
+  | WsSubscribedMessage
+  | WsUnsubscribedMessage
+  | WsBallDeliveryMessage
+  | WsReplayCompleteMessage
+  | WsMatchStatusMessage
+  | WsPongMessage
+  | WsErrorMessage;

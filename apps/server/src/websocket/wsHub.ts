@@ -1,0 +1,409 @@
+import crypto from 'node:crypto';
+import type http from 'node:http';
+import type { Duplex } from 'node:stream';
+import type { WsClientMessage, WsServerMessage } from '@krikbuzz/shared';
+import { WebSocket, WebSocketServer, type RawData } from 'ws';
+import { z } from 'zod';
+import { logger } from '../config/logger';
+
+const DEFAULT_WS_PATH = '/ws';
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
+const DEFAULT_MAX_BUFFERED_BYTES = 1024 * 1024; // 1 MiB slow-consumer cap
+
+const wsSubscribeSchema = z.object({
+  type: z.literal('subscribe'),
+  matchId: z.string().trim().min(1, 'matchId must be a non-empty string').max(120),
+  lastSeq: z.number().int().min(0, 'lastSeq must be a non-negative integer').optional(),
+});
+
+const wsUnsubscribeSchema = z.object({
+  type: z.literal('unsubscribe'),
+  matchId: z.string().trim().min(1, 'matchId must be a non-empty string').max(120),
+});
+
+const wsPingSchema = z.object({
+  type: z.literal('ping'),
+  clientTime: z.number().finite().optional(),
+});
+
+export const wsClientMessageSchema: z.ZodType<WsClientMessage> = z.discriminatedUnion(
+  'type',
+  [wsSubscribeSchema, wsUnsubscribeSchema, wsPingSchema],
+);
+
+interface ClientMeta {
+  clientId: string;
+  isAlive: boolean;
+  subscribedMatches: Set<string>;
+}
+
+export interface WebSocketHubOptions {
+  path?: string;
+  heartbeatIntervalMs?: number;
+  maxBufferedAmountBytes?: number;
+}
+
+export class WebSocketHub {
+  private readonly path: string;
+  private readonly heartbeatIntervalMs: number;
+  private readonly maxBufferedAmountBytes: number;
+  private readonly wss: WebSocketServer;
+  private readonly rooms = new Map<string, Set<WebSocket>>();
+  private readonly clients = new Map<WebSocket, ClientMeta>();
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+  private attachedServer: http.Server | null = null;
+  private upgradeHandler:
+    | ((req: http.IncomingMessage, socket: Duplex, head: Buffer) => void)
+    | null = null;
+  private isClosed = false;
+
+  constructor(options: WebSocketHubOptions = {}) {
+    this.path = options.path ?? DEFAULT_WS_PATH;
+    this.heartbeatIntervalMs =
+      options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    this.maxBufferedAmountBytes =
+      options.maxBufferedAmountBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
+
+    this.wss = new WebSocketServer({ noServer: true });
+    this.wss.on('connection', (ws) => this.handleConnection(ws));
+  }
+
+  public attach(server: http.Server): this {
+    if (this.attachedServer) {
+      throw new Error('WebSocketHub is already attached to an HTTP server');
+    }
+
+    this.isClosed = false;
+    this.attachedServer = server;
+
+    this.upgradeHandler = (req, socket, head) => {
+      if (this.isClosed) {
+        socket.destroy();
+        return;
+      }
+
+      const requestPath = this.extractPathname(req.url);
+      if (requestPath !== this.path) {
+        socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        this.wss.emit('connection', ws, req);
+      });
+    };
+
+    server.on('upgrade', this.upgradeHandler);
+    this.startHeartbeat();
+    return this;
+  }
+
+  private extractPathname(rawUrl: string | undefined): string {
+    try {
+      return new URL(rawUrl ?? '/', 'http://localhost').pathname;
+    } catch {
+      return '';
+    }
+  }
+
+  private startHeartbeat(): void {
+    if (this.heartbeatIntervalMs <= 0) {
+      return;
+    }
+
+    this.heartbeatTimer = setInterval(() => {
+      this.runHeartbeatCheck();
+    }, this.heartbeatIntervalMs);
+    this.heartbeatTimer.unref();
+  }
+
+  /**
+   * Checks all connected sockets for heartbeat liveness.
+   * Exposed publicly so tests can exercise heartbeat pruning deterministically.
+   */
+  public runHeartbeatCheck(): void {
+    for (const [ws, meta] of this.clients.entries()) {
+      if (ws.readyState !== WebSocket.OPEN) {
+        this.removeClient(ws);
+        continue;
+      }
+
+      if (!meta.isAlive) {
+        logger.warn(
+          { clientId: meta.clientId },
+          'Terminating unresponsive WebSocket client (heartbeat missed)',
+        );
+        this.removeClient(ws);
+        ws.terminate();
+        continue;
+      }
+
+      meta.isAlive = false;
+      ws.ping();
+    }
+  }
+
+  private handleConnection(ws: WebSocket): void {
+    const clientId = crypto.randomUUID();
+    const meta: ClientMeta = {
+      clientId,
+      isAlive: true,
+      subscribedMatches: new Set<string>(),
+    };
+    this.clients.set(ws, meta);
+
+    ws.on('pong', () => {
+      const current = this.clients.get(ws);
+      if (current) {
+        current.isAlive = true;
+      }
+    });
+
+    ws.on('message', (data) => {
+      this.handleRawMessage(ws, data);
+    });
+
+    ws.on('close', () => {
+      this.removeClient(ws);
+    });
+
+    ws.on('error', (err) => {
+      logger.warn(
+        { clientId, err: err.message },
+        'WebSocket client error; cleaning up connection',
+      );
+      this.removeClient(ws);
+    });
+
+    this.sendToClient(ws, {
+      type: 'connected',
+      clientId,
+      serverTime: new Date().toISOString(),
+    });
+  }
+
+  private handleRawMessage(ws: WebSocket, raw: RawData): void {
+    const text =
+      typeof raw === 'string'
+        ? raw
+        : Array.isArray(raw)
+          ? Buffer.concat(raw).toString('utf8')
+          : raw instanceof ArrayBuffer
+            ? Buffer.from(raw).toString('utf8')
+            : raw.toString('utf8');
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(text);
+    } catch {
+      this.sendToClient(ws, {
+        type: 'error',
+        code: 'INVALID_JSON',
+        message: 'Malformed JSON payload',
+      });
+      return;
+    }
+
+    const validated = wsClientMessageSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      const details = validated.error.issues
+        .map((issue) => `${issue.path.join('.') || 'message'}: ${issue.message}`)
+        .join('; ');
+      this.sendToClient(ws, {
+        type: 'error',
+        code: 'INVALID_MESSAGE',
+        message: details,
+      });
+      return;
+    }
+
+    const msg = validated.data;
+    switch (msg.type) {
+      case 'subscribe':
+        this.subscribeClient(ws, msg.matchId, msg.lastSeq);
+        break;
+      case 'unsubscribe':
+        this.unsubscribeClient(ws, msg.matchId);
+        break;
+      case 'ping':
+        this.sendToClient(ws, {
+          type: 'pong',
+          serverTime: new Date().toISOString(),
+          ...(msg.clientTime !== undefined ? { clientTime: msg.clientTime } : {}),
+        });
+        break;
+    }
+  }
+
+  private subscribeClient(ws: WebSocket, matchId: string, lastSeq?: number): void {
+    const meta = this.clients.get(ws);
+    if (!meta) {
+      return;
+    }
+
+    let room = this.rooms.get(matchId);
+    if (!room) {
+      room = new Set<WebSocket>();
+      this.rooms.set(matchId, room);
+    }
+    room.add(ws);
+    meta.subscribedMatches.add(matchId);
+
+    this.sendToClient(ws, {
+      type: 'subscribed',
+      matchId,
+      ...(lastSeq !== undefined ? { lastSeq } : {}),
+    });
+  }
+
+  private unsubscribeClient(ws: WebSocket, matchId: string): void {
+    const meta = this.clients.get(ws);
+    if (meta) {
+      meta.subscribedMatches.delete(matchId);
+    }
+
+    const room = this.rooms.get(matchId);
+    if (room) {
+      room.delete(ws);
+      if (room.size === 0) {
+        this.rooms.delete(matchId);
+      }
+    }
+
+    this.sendToClient(ws, {
+      type: 'unsubscribed',
+      matchId,
+    });
+  }
+
+  private removeClient(ws: WebSocket): void {
+    const meta = this.clients.get(ws);
+    if (meta) {
+      for (const matchId of meta.subscribedMatches) {
+        const room = this.rooms.get(matchId);
+        if (room) {
+          room.delete(ws);
+          if (room.size === 0) {
+            this.rooms.delete(matchId);
+          }
+        }
+      }
+      meta.subscribedMatches.clear();
+      this.clients.delete(ws);
+    } else {
+      // Defensive sweep in case a socket was never registered in `clients`
+      for (const [matchId, room] of this.rooms.entries()) {
+        room.delete(ws);
+        if (room.size === 0) {
+          this.rooms.delete(matchId);
+        }
+      }
+    }
+  }
+
+  private sendSerialized(ws: WebSocket, serialized: string): boolean {
+    if (ws.readyState !== WebSocket.OPEN) {
+      this.removeClient(ws);
+      return false;
+    }
+
+    if (ws.bufferedAmount > this.maxBufferedAmountBytes) {
+      const clientId = this.clients.get(ws)?.clientId;
+      logger.warn(
+        {
+          clientId,
+          bufferedAmount: ws.bufferedAmount,
+          maxBufferedAmountBytes: this.maxBufferedAmountBytes,
+        },
+        'Terminating slow-consumer WebSocket client',
+      );
+      this.removeClient(ws);
+      ws.terminate();
+      return false;
+    }
+
+    ws.send(serialized);
+    return true;
+  }
+
+  public sendToClient(ws: WebSocket, message: WsServerMessage): boolean {
+    return this.sendSerialized(ws, JSON.stringify(message));
+  }
+
+  /**
+   * Serializes a server message once and delivers it to every open client
+   * subscribed to `matchId`, dropping any slow consumers cleanly.
+   */
+  public broadcastToMatch(matchId: string, message: WsServerMessage): number {
+    const room = this.rooms.get(matchId);
+    if (!room || room.size === 0) {
+      return 0;
+    }
+
+    const serialized = JSON.stringify(message);
+    let sentCount = 0;
+
+    for (const ws of Array.from(room)) {
+      if (this.sendSerialized(ws, serialized)) {
+        sentCount += 1;
+      }
+    }
+
+    return sentCount;
+  }
+
+  public getRoomClientCount(matchId: string): number {
+    return this.rooms.get(matchId)?.size ?? 0;
+  }
+
+  public getTotalClientCount(): number {
+    return this.clients.size;
+  }
+
+  public getActiveRoomIds(): string[] {
+    return Array.from(this.rooms.keys());
+  }
+
+  public async close(): Promise<void> {
+    if (this.isClosed) {
+      return;
+    }
+    this.isClosed = true;
+
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+
+    if (this.attachedServer && this.upgradeHandler) {
+      this.attachedServer.off('upgrade', this.upgradeHandler);
+      this.attachedServer = null;
+      this.upgradeHandler = null;
+    }
+
+    for (const ws of Array.from(this.clients.keys())) {
+      try {
+        if (
+          ws.readyState === WebSocket.OPEN ||
+          ws.readyState === WebSocket.CONNECTING
+        ) {
+          ws.close(1001, 'Server shutting down');
+        }
+      } catch {
+        ws.terminate();
+      }
+    }
+
+    this.rooms.clear();
+    this.clients.clear();
+
+    await new Promise<void>((resolve) => {
+      this.wss.close(() => resolve());
+    });
+  }
+}
+
+export function createWebSocketHub(options?: WebSocketHubOptions): WebSocketHub {
+  return new WebSocketHub(options);
+}
