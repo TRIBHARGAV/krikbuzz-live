@@ -3,6 +3,7 @@ import { app } from './app';
 import { allowedOrigins, env } from './config/env';
 import { logger } from './config/logger';
 import { closeDbPool, isDatabaseConfigured } from './db/client';
+import { getMatchReplayDeliveries } from './services/deliveryReplay.service';
 import { demoBallSimulator } from './simulator/ballSimulator';
 import { createWebSocketHub } from './websocket/wsHub';
 
@@ -11,7 +12,14 @@ import { createWebSocketHub } from './websocket/wsHub';
  * WebSocket hub onto `/ws` on the same HTTP port.
  */
 const server = http.createServer(app);
-const wsHub = createWebSocketHub().attach(server);
+const wsHub = createWebSocketHub({
+  replayFetcher: (matchId, lastSeq) => getMatchReplayDeliveries(matchId, lastSeq),
+}).attach(server);
+
+// Broadcast deliveries only after BallSimulator confirms PostgreSQL commit.
+demoBallSimulator.setOnDelivery((result) => {
+  wsHub.broadcastBallDelivery(result);
+});
 
 let isShuttingDown = false;
 

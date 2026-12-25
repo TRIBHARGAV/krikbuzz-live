@@ -382,7 +382,6 @@ export class BallSimulator {
   private readonly maxOvers: number;
   private readonly explicitPool?: Pool;
   private readonly random: () => number;
-  private readonly onDelivery?: (result: PersistDeliveryResult) => void;
 
   private running = false;
   private timer: NodeJS.Timeout | null = null;
@@ -396,6 +395,7 @@ export class BallSimulator {
   private lastSeq = 0;
   private lastError: string | null = null;
   private deliveriesProcessed = 0;
+  private onDeliveryListener?: (result: PersistDeliveryResult) => void;
 
   constructor(options: BallSimulatorOptions = {}) {
     this.matchId = options.matchId ?? 'demo';
@@ -403,7 +403,13 @@ export class BallSimulator {
     this.maxOvers = options.maxOvers ?? env.SIMULATOR_MAX_OVERS;
     this.explicitPool = options.pool;
     this.random = options.random ?? Math.random;
-    this.onDelivery = options.onDelivery;
+    this.onDeliveryListener = options.onDelivery;
+  }
+
+  public setOnDelivery(
+    listener?: (result: PersistDeliveryResult) => void,
+  ): void {
+    this.onDeliveryListener = listener;
   }
 
   private getPool(): Pool {
@@ -786,7 +792,7 @@ export class BallSimulator {
         result.innings.legalBalls,
       );
 
-      this.onDelivery?.(result);
+      this.onDeliveryListener?.(result);
 
       if (result.innings.inningsCompleted) {
         const nextInnings = this.allInnings.find(

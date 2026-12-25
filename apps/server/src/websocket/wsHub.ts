@@ -1,10 +1,16 @@
 import crypto from 'node:crypto';
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { WsClientMessage, WsServerMessage } from '@krikbuzz/shared';
+import type {
+  WsBallDeliveryMessage,
+  WsClientMessage,
+  WsServerMessage,
+} from '@krikbuzz/shared';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { z } from 'zod';
 import { logger } from '../config/logger';
+import { buildBallDeliveryMessage } from '../services/deliveryReplay.service';
+import type { PersistDeliveryResult } from '../services/deliveryPersistence.service';
 
 const DEFAULT_WS_PATH = '/ws';
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -31,6 +37,11 @@ export const wsClientMessageSchema: z.ZodType<WsClientMessage> = z.discriminated
   [wsSubscribeSchema, wsUnsubscribeSchema, wsPingSchema],
 );
 
+export type ReplayFetcher = (
+  matchId: string,
+  lastSeq: number,
+) => Promise<WsBallDeliveryMessage[]>;
+
 interface ClientMeta {
   clientId: string;
   isAlive: boolean;
@@ -41,14 +52,20 @@ export interface WebSocketHubOptions {
   path?: string;
   heartbeatIntervalMs?: number;
   maxBufferedAmountBytes?: number;
+  replayFetcher?: ReplayFetcher;
 }
 
 export class WebSocketHub {
   private readonly path: string;
   private readonly heartbeatIntervalMs: number;
   private readonly maxBufferedAmountBytes: number;
+  private replayFetcher?: ReplayFetcher;
   private readonly wss: WebSocketServer;
   private readonly rooms = new Map<string, Set<WebSocket>>();
+  private readonly replayingRooms = new Map<
+    string,
+    Map<WebSocket, WsBallDeliveryMessage[]>
+  >();
   private readonly clients = new Map<WebSocket, ClientMeta>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private attachedServer: http.Server | null = null;
@@ -63,9 +80,14 @@ export class WebSocketHub {
       options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.maxBufferedAmountBytes =
       options.maxBufferedAmountBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
+    this.replayFetcher = options.replayFetcher;
 
     this.wss = new WebSocketServer({ noServer: true });
     this.wss.on('connection', (ws) => this.handleConnection(ws));
+  }
+
+  public setReplayFetcher(fetcher?: ReplayFetcher): void {
+    this.replayFetcher = fetcher;
   }
 
   public attach(server: http.Server): this {
@@ -236,25 +258,153 @@ export class WebSocketHub {
     }
   }
 
-  private subscribeClient(ws: WebSocket, matchId: string, lastSeq?: number): void {
-    const meta = this.clients.get(ws);
-    if (!meta) {
-      return;
-    }
-
+  private addToLiveRoom(ws: WebSocket, matchId: string): void {
     let room = this.rooms.get(matchId);
     if (!room) {
       room = new Set<WebSocket>();
       this.rooms.set(matchId, room);
     }
     room.add(ws);
+  }
+
+  private removeFromReplayingRoom(ws: WebSocket, matchId: string): void {
+    const replaying = this.replayingRooms.get(matchId);
+    if (replaying) {
+      replaying.delete(ws);
+      if (replaying.size === 0) {
+        this.replayingRooms.delete(matchId);
+      }
+    }
+  }
+
+  private subscribeClient(ws: WebSocket, matchId: string, lastSeq?: number): void {
+    const meta = this.clients.get(ws);
+    if (!meta) {
+      return;
+    }
+
     meta.subscribedMatches.add(matchId);
+
+    if (lastSeq === undefined || !this.replayFetcher) {
+      this.removeFromReplayingRoom(ws, matchId);
+      this.addToLiveRoom(ws, matchId);
+      this.sendToClient(ws, {
+        type: 'subscribed',
+        matchId,
+        ...(lastSeq !== undefined ? { lastSeq } : {}),
+      });
+      return;
+    }
+
+    // Place client in the per-match replay buffer while fetching missed balls so
+    // concurrent live deliveries are buffered and deduplicated without gaps.
+    const existingRoom = this.rooms.get(matchId);
+    if (existingRoom) {
+      existingRoom.delete(ws);
+      if (existingRoom.size === 0) {
+        this.rooms.delete(matchId);
+      }
+    }
+
+    let replaying = this.replayingRooms.get(matchId);
+    if (!replaying) {
+      replaying = new Map<WebSocket, WsBallDeliveryMessage[]>();
+      this.replayingRooms.set(matchId, replaying);
+    }
+    const buffer: WsBallDeliveryMessage[] = [];
+    replaying.set(ws, buffer);
 
     this.sendToClient(ws, {
       type: 'subscribed',
       matchId,
-      ...(lastSeq !== undefined ? { lastSeq } : {}),
+      lastSeq,
     });
+
+    void this.performReplayHandover(ws, matchId, lastSeq, buffer);
+  }
+
+  private async performReplayHandover(
+    ws: WebSocket,
+    matchId: string,
+    lastSeq: number,
+    buffer: WsBallDeliveryMessage[],
+  ): Promise<void> {
+    if (!this.replayFetcher) {
+      return;
+    }
+
+    try {
+      const replayed = await this.replayFetcher(matchId, lastSeq);
+
+      const meta = this.clients.get(ws);
+      const replayingMap = this.replayingRooms.get(matchId);
+      if (
+        this.isClosed ||
+        ws.readyState !== WebSocket.OPEN ||
+        !meta ||
+        !meta.subscribedMatches.has(matchId) ||
+        !replayingMap ||
+        replayingMap.get(ws) !== buffer
+      ) {
+        return;
+      }
+
+      let highestSeq = lastSeq;
+      for (const msg of replayed) {
+        if (msg.seq <= highestSeq) {
+          continue;
+        }
+        if (!this.sendToClient(ws, msg)) {
+          return;
+        }
+        highestSeq = msg.seq;
+      }
+
+      if (
+        !this.sendToClient(ws, {
+          type: 'replay_complete',
+          matchId,
+          fromSeq: lastSeq,
+          toSeq: highestSeq,
+          replayedCount: replayed.length,
+        })
+      ) {
+        return;
+      }
+
+      // Drain any live deliveries buffered while the DB replay query was in flight,
+      // deduplicating anything already included in the replay snapshot.
+      const sortedBuffered = [...buffer].sort((a, b) => a.seq - b.seq);
+      for (const bufferedMsg of sortedBuffered) {
+        if (bufferedMsg.seq <= highestSeq) {
+          continue;
+        }
+        if (!this.sendToClient(ws, bufferedMsg)) {
+          return;
+        }
+        highestSeq = bufferedMsg.seq;
+      }
+
+      this.removeFromReplayingRoom(ws, matchId);
+      this.addToLiveRoom(ws, matchId);
+    } catch (err) {
+      logger.error(
+        {
+          matchId,
+          lastSeq,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        'Failed to replay missed deliveries for WebSocket subscriber',
+      );
+      this.removeFromReplayingRoom(ws, matchId);
+      if (ws.readyState === WebSocket.OPEN) {
+        this.sendToClient(ws, {
+          type: 'error',
+          code: 'REPLAY_FAILED',
+          message: 'Failed to replay missed deliveries',
+        });
+      }
+    }
   }
 
   private unsubscribeClient(ws: WebSocket, matchId: string): void {
@@ -270,6 +420,8 @@ export class WebSocketHub {
         this.rooms.delete(matchId);
       }
     }
+
+    this.removeFromReplayingRoom(ws, matchId);
 
     this.sendToClient(ws, {
       type: 'unsubscribed',
@@ -288,15 +440,21 @@ export class WebSocketHub {
             this.rooms.delete(matchId);
           }
         }
+        this.removeFromReplayingRoom(ws, matchId);
       }
       meta.subscribedMatches.clear();
       this.clients.delete(ws);
     } else {
-      // Defensive sweep in case a socket was never registered in `clients`
       for (const [matchId, room] of this.rooms.entries()) {
         room.delete(ws);
         if (room.size === 0) {
           this.rooms.delete(matchId);
+        }
+      }
+      for (const [matchId, replaying] of this.replayingRooms.entries()) {
+        replaying.delete(ws);
+        if (replaying.size === 0) {
+          this.replayingRooms.delete(matchId);
         }
       }
     }
@@ -332,10 +490,26 @@ export class WebSocketHub {
   }
 
   /**
+   * Broadcasts a committed ball delivery to all subscribers of that match.
+   * Should only be called after the PostgreSQL transaction commits.
+   */
+  public broadcastBallDelivery(result: PersistDeliveryResult): number {
+    const message = buildBallDeliveryMessage(result.ball, result.innings);
+    return this.broadcastToMatch(result.ball.matchId, message);
+  }
+
+  /**
    * Serializes a server message once and delivers it to every open client
-   * subscribed to `matchId`, dropping any slow consumers cleanly.
+   * subscribed to `matchId`, buffering `ball_delivery` frames for replaying clients.
    */
   public broadcastToMatch(matchId: string, message: WsServerMessage): number {
+    const replaying = this.replayingRooms.get(matchId);
+    if (replaying && message.type === 'ball_delivery') {
+      for (const buffer of replaying.values()) {
+        buffer.push(message);
+      }
+    }
+
     const room = this.rooms.get(matchId);
     if (!room || room.size === 0) {
       return 0;
@@ -396,6 +570,7 @@ export class WebSocketHub {
     }
 
     this.rooms.clear();
+    this.replayingRooms.clear();
     this.clients.clear();
 
     await new Promise<void>((resolve) => {

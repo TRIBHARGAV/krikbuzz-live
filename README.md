@@ -2,8 +2,8 @@
 
 **Krikbuzz Live** is a mobile-first, real-time cricket match centre engineered to deliver low-latency ball-by-ball updates, live fan engagement, and AI-assisted match insights for large concurrent audiences.
 
-> **Current Stage:** **Module 03 — Authentication & Role-Based Authorization** (Complete alongside Modules 01 & 02).  
-> Live cricket simulation, WebSockets, predictions API routes, fan chat routes, and Gemini AI pipelines are deferred to upcoming modules.
+> **Current Stage:** **Module 05, Stage 5.2 — Real-Time WebSocket Broadcasting & Sequence Replay** (Complete alongside Modules 01–04 and Stage 5.1).  
+> Frontend live WebSocket scoreboard UI (Stage 5.3), predictions, fan chat, Redis Pub/Sub, and Gemini AI pipelines are deferred to upcoming stages/modules.
 
 ---
 
@@ -398,14 +398,16 @@ npm run auth:create-admin
 - [x] Idempotent demo seed (`seed.sql` + `seed.ts`)
 - [x] Parameterized backend repositories (`users`, `matches`, `innings`, `balls`, `predictions`, `chat`, `ai_commentary`)
 - [x] Authentication (`POST /api/auth/signup`, `POST /api/auth/login`), `bcryptjs` hashing, HS256 JWT middleware, `fan`/`admin` RBAC guards, and `auth:create-admin` bootstrap CLI
-- [x] Unit & live Supabase integration tests for health, DB schema/constraints, signup/login, and RBAC
+- [x] Cricket scoring engine, transactional delivery persistence (`002_delivery_idempotency.sql`), always-live `demo` simulator, and match/scorecard/balls/players read APIs
+- [x] WebSocket hub (`/ws`), Zod client message validation, post-commit `ball_delivery` broadcasting, and gap-free `lastSeq` replay handover (`replay_complete`)
+- [x] Unit, live Supabase integration, and E2E tests across Modules 01–05 (Stages 5.1–5.2)
 
 ### Product Roadmap (Upcoming Modules)
 - [x] 1. Authentication with fan and admin roles (Backend API, JWT & RBAC complete; frontend auth UI in upcoming module)
-- [ ] 2. Live cricket scoreboard
-- [ ] 3. Continuous ball-by-ball simulator
-- [ ] 4. WebSocket-based real-time broadcasting
-- [ ] 5. Sequence-based missed-ball recovery
+- [ ] 2. Live cricket scoreboard (Backend read APIs & WS broadcast complete; frontend UI in Stage 5.3)
+- [x] 3. Continuous ball-by-ball simulator
+- [x] 4. WebSocket-based real-time broadcasting
+- [x] 5. Sequence-based missed-ball recovery
 - [ ] 6. Over-by-over predictions
 - [ ] 7. Live leaderboard
 - [ ] 8. Real-time fan chat
@@ -451,3 +453,5 @@ In production, **a standard Next.js HTTP rewrite does not automatically handle W
 | Module 01 | Assisted with monorepo scaffolding, TypeScript configs, Express error/health boilerplate, Next.js Match Centre UI shell, and documentation | Reviewed all generated configs and code, ran `typecheck`, `lint`, `test`, `build`, and verified live `:3000` and `:4000` endpoints and UI states |
 | Module 02 | Assisted with Zod 4.6.7 upgrade, PostgreSQL `pg` pool/migration/seed scaffolding, SQL schema DDL, repository methods, and unit/integration tests | Inspected SQL constraints/indexes, ran `npm audit`, `typecheck`, `lint`, `test`, and `build` |
 | Module 03 | Assisted with JWT/bcrypt auth service, Express RBAC middleware, Zod request validators, admin bootstrap CLI, and unit/integration tests | Verified all auth rules, ran `typecheck`, `lint`, `test` (against live Supabase), and `build` |
+| Module 04 | Assisted with cricket scoring engine, `002_delivery_idempotency.sql`, `BallSimulator`, match read APIs, and E2E Supabase tests | Verified all delivery rules, transaction rollbacks, advisory locks, and API responses |
+| Module 05 (5.1–5.2) | Assisted with `WebSocketHub` (`/ws`), shared WS contracts, `deliveryReplay.service.ts`, post-commit broadcasting, and replay/handover tests | Verified room isolation, rollback non-broadcast, concurrent replay handover, and live Supabase WS tests |

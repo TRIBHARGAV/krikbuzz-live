@@ -208,26 +208,27 @@ erDiagram
 
 ---
 
-## 5. Proposed WebSocket Architecture (Future Modules)
+## 5. WebSocket Architecture (Implemented: Module 05 Stages 5.1–5.2)
 
-*Status: Proposed (`ws` is installed; no WebSocket server or broadcasting is active yet).*
+*Status: Implemented in `apps/server/src/websocket/wsHub.ts` and wired to `demoBallSimulator` in `apps/server/src/server.ts`.*
 
-- **Single-Origin Upgrade Routing:** In production, a reverse proxy routes `/ws` HTTP `Upgrade: websocket` requests directly to Express's underlying `http.Server`. Next.js `rewrites()` are strictly for HTTP `/api/*` in development and cannot upgrade WebSockets.
-- **Connection Lifecycle:**
-  - Server uses `WebSocketServer({ noServer: true })` hooked to `server.on('upgrade', ...)`.
-  - Heartbeat `ping`/`pong` intervals prune dead mobile sockets (30s interval) to prevent file descriptor exhaustion.
-  - Per-connection outbound message queue with slow-consumer backpressure limits (`ws.bufferedAmount` check) drops or disconnects stalled clients before memory balloons.
+- **Single-Origin Upgrade Routing:** `WebSocketHub` uses `WebSocketServer({ noServer: true })` hooked to `server.on('upgrade', ...)` on `/ws` only (rejecting other paths with `404`). In production, a reverse proxy routes `/ws` HTTP `Upgrade: websocket` requests directly to Express's underlying `http.Server`. Next.js `rewrites()` are strictly for HTTP `/api/*` in development and cannot upgrade WebSockets.
+- **Connection Lifecycle & Safety:**
+  - Incoming messages (`subscribe`, `unsubscribe`, `ping`) are validated with Zod; malformed payloads receive structured `error` frames.
+  - Heartbeat `ping`/`pong` checks prune unresponsive mobile sockets (`runHeartbeatCheck`) to prevent file descriptor exhaustion.
+  - Slow-consumer backpressure checks (`ws.bufferedAmount > maxBufferedAmountBytes`) terminate stalled sockets before memory balloons.
+  - `broadcastBallDelivery` fires **only after** `persistValidatedDelivery` commits to PostgreSQL, serializing each JSON payload once per room.
 
 ---
 
-## 6. Sequence-Based Replay Strategy (Proposed)
+## 6. Sequence-Based Replay Strategy (Implemented: Stage 5.2)
 
 Mobile clients frequently switch between Wi-Fi and cellular networks during live matches.
 
 1. Every simulated delivery receives a strictly monotonic `seq` integer per match (`1, 2, 3, ...`), persisted in `balls` with `UNIQUE (match_id, seq)`.
-2. Recent ball events are kept in a bounded Redis Stream / Sorted Set (e.g., last 300 balls) with PostgreSQL (`findBallsAfterSeq`) as durable fallback.
-3. On reconnect, the client connects with `?matchId=<id>&lastSeq=<n>`.
-4. The WebSocket gateway queries events with `seq > lastSeq`, streams missed deltas in order, and then attaches the socket to live broadcasts—preventing duplicate or skipped deliveries.
+2. On reconnect, the client sends `{ type: 'subscribe', matchId, lastSeq }`.
+3. `WebSocketHub` places the client into a per-match `replayingRooms` buffer while `getMatchReplayDeliveries(matchId, lastSeq)` queries `findBallsAfterSeq` from Supabase PostgreSQL and reconstructs exact `InningsScoringState` snapshots.
+4. Any live `ball_delivery` broadcasts occurring during the DB query are buffered per client; after sending replayed balls in ascending `seq` order and emitting `replay_complete`, the hub drains buffered events with `seq > toSeq` (preventing duplicates and gaps) and promotes the client into the live room.
 
 ---
 

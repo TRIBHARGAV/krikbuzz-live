@@ -33,5 +33,33 @@
   - Full suite (`npm run test`): **13/13 test files passed, 70/70 tests passed**.
   - `npm run typecheck`, `npm run lint`, and `npm run build`: **PASS** (exit `0`).
 - **Remaining Work & Next Stage:**
-  - **Stage 5.2:** Connect `BallSimulator` post-commit `onDelivery` events to `wsHub.broadcastToMatch` and implement sequence-based missed-ball replay on `subscribe` (`lastSeq`).
+  - **Stage 5.2:** Completed below.
+  - **Stage 5.3:** Frontend WebSocket client hook and live Match Centre scoreboard UI.
+
+---
+
+## 2026-12-25 — Module 05, Stage 5.2: Post-Commit Delivery Broadcasting & Sequence Replay
+
+- **Objective:** Connect `BallSimulator` post-commit `onDelivery` callback to `WebSocketHub` and implement gap-free, duplicate-free `lastSeq` replay with buffered live handover.
+- **Files Created:**
+  - `apps/server/src/services/deliveryReplay.service.ts`
+  - `apps/server/tests/wsBroadcastReplay.unit.test.ts`
+  - `apps/server/tests/wsBroadcastReplay.integration.test.ts`
+- **Files Modified:**
+  - `apps/server/src/websocket/wsHub.ts`
+  - `apps/server/src/simulator/ballSimulator.ts`
+  - `apps/server/src/server.ts`
+  - `README.md`
+  - `ARCHITECTURE.md`
+  - `docs/DEVELOPMENT_LOG.md`
+- **Features Implemented:**
+  - `BallSimulator.setOnDelivery` wired in `server.ts` to `wsHub.broadcastBallDelivery(result)`, firing strictly after PostgreSQL transaction commit (never on rollback).
+  - Single JSON serialization per match room broadcast.
+  - `getMatchReplayDeliveries(matchId, afterSeq)` retrieving missed deliveries via `findBallsAfterSeq` and reconstructing exact `InningsScoringState` snapshots.
+  - Per-client `replayingRooms` buffer ensuring zero gaps, zero duplicates, and strict ascending `seq` order across the `replay_complete` -> live handover.
+- **Tests Executed & Results:**
+  - Added `wsBroadcastReplay.unit.test.ts` (4 tests) and `wsBroadcastReplay.integration.test.ts` (1 live Supabase test).
+  - Full suite (`npm run test`): **15/15 test files passed, 75/75 tests passed**.
+  - `npm run typecheck`, `npm run lint`, and `npm run build`: **PASS** (exit `0`).
+- **Remaining Work & Next Stage:**
   - **Stage 5.3:** Frontend WebSocket client hook and live Match Centre scoreboard UI.
