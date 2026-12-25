@@ -146,4 +146,31 @@
   - Transactional over-start lock (`SELECT ... FOR UPDATE` on `innings` + `hasBallInInningsOver`) and `409 DUPLICATE_PREDICTION` on `uq_predictions_user_over`.
   - Scoring (`10` exact, `3` adjacent, `0` non-adjacent) calculated strictly from persisted `balls` with `status = 'pending'` guard to prevent double-awarding, wired to `BallSimulator` on over/innings completion.
 - **Remaining Work & Next Stage:**
-  - **Stage 6.2:** Leaderboard API and frontend prediction/leaderboard integration.
+  - **Stage 6.2:** Completed below.
+  - **Stage 6.3:** Frontend auth, prediction, and leaderboard UI integration.
+
+---
+
+## 2026-12-25 — Module 06, Stage 6.2: Leaderboard API & Real-Time Prediction Updates
+
+- **Objective:** Implement a ranked, paginated match leaderboard API with deterministic tie-breaking and post-commit `prediction_over_scored` WebSocket notifications.
+- **Files Created:**
+  - `apps/server/tests/leaderboard.unit.test.ts`
+  - `apps/server/tests/leaderboard.integration.test.ts`
+- **Files Modified:**
+  - `packages/shared/src/index.ts`
+  - `apps/server/src/repositories/predictions.repository.ts`
+  - `apps/server/src/validators/prediction.validator.ts`
+  - `apps/server/src/services/prediction.service.ts`
+  - `apps/server/src/controllers/prediction.controller.ts`
+  - `apps/server/src/routes/prediction.routes.ts`
+  - `apps/server/src/websocket/wsHub.ts`
+  - `apps/server/src/server.ts`
+  - `README.md`
+  - `ARCHITECTURE.md`
+  - `docs/DEVELOPMENT_LOG.md`
+- **Features Implemented:**
+  - `GET /api/predictions/:matchId/leaderboard?limit=&offset=` using single-query `ROW_NUMBER()` ranking, `COUNT(*) OVER()` pagination, and deterministic tie-breaking (`total_points DESC`, `scored_predictions_count DESC`, earliest prediction `MIN(created_at) ASC`, `user_id ASC`).
+  - `WsPredictionOverScoredMessage` (`type: 'prediction_over_scored'`) emitted via `WebSocketHub.broadcastPredictionOverScored` strictly after transaction commit and only when `scoredCount > 0`, with non-fatal WS error isolation.
+- **Remaining Work & Next Stage:**
+  - **Stage 6.3:** Frontend auth, over prediction, and live leaderboard UI.

@@ -4,6 +4,7 @@ import { allowedOrigins, env } from './config/env';
 import { logger } from './config/logger';
 import { closeDbPool, isDatabaseConfigured } from './db/client';
 import { getMatchReplayDeliveries } from './services/deliveryReplay.service';
+import { setOnOverScoredListener } from './services/prediction.service';
 import { demoBallSimulator } from './simulator/ballSimulator';
 import { createWebSocketHub } from './websocket/wsHub';
 
@@ -19,6 +20,11 @@ const wsHub = createWebSocketHub({
 // Broadcast deliveries only after BallSimulator confirms PostgreSQL commit.
 demoBallSimulator.setOnDelivery((result) => {
   wsHub.broadcastBallDelivery(result);
+});
+
+// Broadcast prediction scoring & leaderboard updates only after scoring commits.
+setOnOverScoredListener((result) => {
+  wsHub.broadcastPredictionOverScored(result);
 });
 
 let isShuttingDown = false;

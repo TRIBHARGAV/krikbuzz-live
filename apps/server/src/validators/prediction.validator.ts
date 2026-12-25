@@ -51,6 +51,20 @@ const scoreOverBodySchema = z.object({
   overNumber: positiveIntSchema,
 });
 
+const leaderboardQuerySchema = z.object({
+  limit: z.coerce
+    .number()
+    .int('limit must be an integer')
+    .min(1, 'limit must be at least 1')
+    .max(100, 'limit must be at most 100')
+    .default(50),
+  offset: z.coerce
+    .number()
+    .int('offset must be an integer')
+    .min(0, 'offset must be at least 0')
+    .default(0),
+});
+
 function formatZodIssues(err: z.ZodError): string {
   return err.issues
     .map((issue) => `${issue.path.join('.') || 'input'}: ${issue.message}`)
@@ -103,6 +117,17 @@ export function validateScoreOverBody(body: unknown): {
   overNumber: number;
 } {
   const parsed = scoreOverBodySchema.safeParse(body);
+  if (!parsed.success) {
+    throw new AppError(400, 'VALIDATION_ERROR', formatZodIssues(parsed.error));
+  }
+  return parsed.data;
+}
+
+export function validateLeaderboardQuery(query: unknown): {
+  limit: number;
+  offset: number;
+} {
+  const parsed = leaderboardQuerySchema.safeParse(query);
   if (!parsed.success) {
     throw new AppError(400, 'VALIDATION_ERROR', formatZodIssues(parsed.error));
   }

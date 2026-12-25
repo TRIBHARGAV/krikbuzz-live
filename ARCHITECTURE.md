@@ -202,6 +202,7 @@ erDiagram
 - **Single Prediction Per User Per Over & Idempotent Scoring (`predictions`):**
   - `CONSTRAINT uq_predictions_user_over UNIQUE (match_id, user_id, innings_number, over_number)` prevents duplicate over predictions even under concurrent client retries.
   - `003_prediction_scoring_status.sql` adds `status` (`'pending' | 'scored'`) and `scored_at`; `submitPrediction` locks the `innings` row with `SELECT ... FOR UPDATE` to enforce over-start locking, and `scoreCompletedOver` computes `10` (exact) / `3` (adjacent) / `0` (non-adjacent) points strictly from persisted `balls` while updating only `status = 'pending'` rows so points are never awarded twice.
+  - `GET /api/predictions/:matchId/leaderboard` ranks users in a single SQL query (`ROW_NUMBER()` + `COUNT(*) OVER()`) ordered by `total_points DESC, scored_predictions_count DESC, MIN(created_at) ASC, user_id ASC`, and `setOnOverScoredListener` broadcasts `prediction_over_scored` on `/ws` only after commit when `scoredCount > 0` (single-instance delivery; multi-pod fan-out requires Redis Pub/Sub in a later module).
   - Indexes on `(match_id, innings_number, over_number)` and `(match_id, user_id)` support fast over settlement and leaderboard aggregation (`SUM(points)`).
 - **Single AI Commentary Per Ball (`ai_commentary`):**
   - `CONSTRAINT uq_ai_commentary_match_seq UNIQUE (match_id, ball_seq)` plus composite `FOREIGN KEY (match_id, ball_seq) REFERENCES balls (match_id, seq)` prevents duplicate or orphaned AI commentary rows.

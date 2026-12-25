@@ -255,6 +255,24 @@ export interface LeaderboardEntry {
   predictionsCount: number;
 }
 
+export interface RankedLeaderboardEntry extends LeaderboardEntry {
+  rank: number;
+  scoredPredictionsCount: number;
+}
+
+export interface LeaderboardPagination {
+  limit: number;
+  offset: number;
+  totalEntries: number;
+  hasMore: boolean;
+}
+
+export interface MatchLeaderboardResponse {
+  matchId: string;
+  leaderboard: RankedLeaderboardEntry[];
+  pagination: LeaderboardPagination;
+}
+
 export interface ChatMessageRecord {
   id: string;
   matchId: string;
@@ -393,6 +411,18 @@ export interface WsMatchStatusMessage {
   currentInnings: number;
 }
 
+export interface WsPredictionOverScoredMessage {
+  type: 'prediction_over_scored';
+  matchId: string;
+  inningsNumber: number;
+  overNumber: number;
+  actualRuns: number;
+  actualBucket: PredictionBucket;
+  scoredCount: number;
+  totalPointsAwarded: number;
+  leaderboardUpdated: boolean;
+}
+
 export interface WsPongMessage {
   type: 'pong';
   serverTime: string;
@@ -412,5 +442,6 @@ export type WsServerMessage =
   | WsBallDeliveryMessage
   | WsReplayCompleteMessage
   | WsMatchStatusMessage
+  | WsPredictionOverScoredMessage
   | WsPongMessage
   | WsErrorMessage;

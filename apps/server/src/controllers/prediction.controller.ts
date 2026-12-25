@@ -1,4 +1,5 @@
 import type {
+  MatchLeaderboardResponse,
   MatchOverPredictionsResponse,
   MatchPredictionStatsResponse,
   ScoreOverResponse,
@@ -7,6 +8,7 @@ import type {
 } from '@krikbuzz/shared';
 import type { Request, Response } from 'express';
 import {
+  getMatchLeaderboard,
   getMatchOverPredictions,
   getMatchPredictionStats,
   getUserMatchPredictions,
@@ -15,6 +17,7 @@ import {
 } from '../services/prediction.service';
 import { AppError } from '../utils/AppError';
 import {
+  validateLeaderboardQuery,
   validateMatchIdParam,
   validateOverParams,
   validateScoreOverBody,
@@ -82,5 +85,15 @@ export async function scoreOverPredictionsController(
   const matchId = validateMatchIdParam(req.params.matchId);
   const { inningsNumber, overNumber } = validateScoreOverBody(req.body);
   const result = await scoreCompletedOver(matchId, inningsNumber, overNumber);
+  res.status(200).json(result);
+}
+
+export async function getMatchLeaderboardController(
+  req: Request,
+  res: Response<MatchLeaderboardResponse>,
+): Promise<void> {
+  const matchId = validateMatchIdParam(req.params.matchId);
+  const { limit, offset } = validateLeaderboardQuery(req.query);
+  const result = await getMatchLeaderboard(matchId, { limit, offset });
   res.status(200).json(result);
 }

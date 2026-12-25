@@ -2,8 +2,8 @@
 
 **Krikbuzz Live** is a mobile-first, real-time cricket match centre engineered to deliver low-latency ball-by-ball updates, live fan engagement, and AI-assisted match insights for large concurrent audiences.
 
-> **Current Stage:** **Module 06, Stage 6.1 — Prediction Backend Foundation** (Complete alongside Modules 01–05).  
-> Stage 6.2+ (leaderboard APIs, prediction WebSocket/frontend UI, fan chat, Redis Pub/Sub, and Gemini AI pipelines) are deferred to upcoming stages/modules.
+> **Current Stage:** **Module 06, Stage 6.2 — Leaderboard API & Real-Time Prediction Updates** (Complete alongside Modules 01–05 and Stage 6.1).
+> Stage 6.3+ (frontend prediction/leaderboard UI, fan chat, Redis Pub/Sub, and Gemini AI pipelines) are deferred to upcoming stages/modules.
 
 ---
 
@@ -366,7 +366,8 @@ Authenticates an existing user and returns a signed HS256 JWT.
   - `GET /api/predictions/me?matchId=<id>` (`authenticate`, `requireFan`): Authenticated user's prediction history for a match.
   - `GET /api/predictions/:matchId/over/:inningsNumber/:overNumber`: Predictions submitted for a specific match over.
   - `GET /api/predictions/:matchId/stats`: Aggregate prediction counts by bucket, pending/scored counts, and total points awarded.
-  - `POST /api/predictions/:matchId/score` (`authenticate`, `requireAdmin`): Score a completed over from persisted `balls` data (also triggered automatically by `BallSimulator` on over completion).
+  - `GET /api/predictions/:matchId/leaderboard?limit=50&offset=0`: Paginated match leaderboard (`limit` 1–100, `offset` >= 0) with deterministic tie-breaking (`total_points DESC`, `scored_predictions_count DESC`, earliest prediction `MIN(created_at) ASC`, `user_id ASC`) exposing only safe public fields (`rank`, `userId`, `name`, `totalPoints`, `predictionsCount`, `scoredPredictionsCount`).
+  - `POST /api/predictions/:matchId/score` (`authenticate`, `requireAdmin`): Score a completed over from persisted `balls` data (also triggered automatically by `BallSimulator` on over completion). Emits `prediction_over_scored` to the `/ws` match room once and only once after transaction commit when `scoredCount > 0`.
 - **Scoring Specification:**
   - Actual over runs (`SUM(total_runs)` from `balls`): `0–5` -> `'0-5'`, `6–10` -> `'6-10'`, `11+` -> `'11+'`.
   - **Exact match:** `10` points.
@@ -425,7 +426,7 @@ npm run auth:create-admin
 - [x] 4. WebSocket-based real-time broadcasting
 - [x] 5. Sequence-based missed-ball recovery
 - [x] 6. Over-by-over predictions (Backend API, locking, and idempotent scoring complete; frontend UI in upcoming stage)
-- [ ] 7. Live leaderboard
+- [x] 7. Live leaderboard (Backend ranked/paginated API & real-time `prediction_over_scored` WS event complete; frontend UI in Stage 6.3)
 - [ ] 8. Real-time fan chat
 - [ ] 9. AI chat moderation
 - [ ] 10. AI-generated ball commentary
@@ -474,3 +475,4 @@ In production, **a standard Next.js HTTP rewrite does not automatically handle W
 | Module 05 (5.3) | Assisted with `useMatchSocket`, `matchState.ts`, `LiveScoreboardCard`, `WsStatusBadge`, and frontend unit/component tests | Verified live API/WS state transitions, duplicate seq prevention, REST reconciliation, and `typecheck`/`lint`/`test`/`build` |
 | Module 05 (5.4) | Assisted with `useMatchSocket` `initialSeq` reconnect hardening, `module05.e2e.integration.test.ts`, and `matchCentre.unit.test.tsx` status/isolation tests | Verified full Simulator -> PostgreSQL -> WS broadcast -> replay -> REST scorecard E2E pipeline, secret scan, and all root checks |
 | Module 06 (6.1) | Assisted with `003_prediction_scoring_status.sql`, `prediction.service.ts`, `prediction.validator.ts`, `prediction.controller.ts`, `prediction.routes.ts`, and unit/integration tests | Verified bucket scoring (`10`/`3`/`0`), over locking, concurrent duplicate handling, idempotent scoring, and all root checks |
+| Module 06 (6.2) | Assisted with `getLeaderboardPage` deterministic tie-breaking/pagination, `GET /api/predictions/:matchId/leaderboard`, `prediction_over_scored` WS event, and unit/integration tests | Verified ranking, tie-breaking, pagination, single-emit post-commit WS delivery, replay continuity, and all root checks |

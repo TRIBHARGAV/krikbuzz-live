@@ -4,6 +4,7 @@ import type {
   PredictionBucketCount,
   PredictionRecord,
   PredictionStatus,
+  RankedLeaderboardEntry,
 } from '@krikbuzz/shared';
 import { getDbPool, type Queryable } from '../db/client';
 import { mapPostgresError } from '../db/errors';
@@ -22,10 +23,13 @@ interface PredictionRow {
 }
 
 interface LeaderboardRow {
+  rank: number;
   user_id: string;
   name: string;
   total_points: number;
   predictions_count: number;
+  scored_predictions_count: number;
+  total_entries: number;
 }
 
 interface OverBallSummaryRow {
@@ -287,13 +291,18 @@ export async function getPredictionStatsByMatch(
   };
 }
 
+export interface LeaderboardPageResult {
+  entries: RankedLeaderboardEntry[];
+  totalEntries: number;
+}
+
 export async function getLeaderboard(
   matchId: string,
   limit = 50,
   db: Queryable = getDbPool(),
 ): Promise<LeaderboardEntry[]> {
   const safeLimit = Math.max(1, Math.min(limit, 200));
-  const result = await db.query<LeaderboardRow>(
+  const result = await db.query<Omit<LeaderboardRow, 'rank' | 'scored_predictions_count' | 'total_entries'>>(
     `SELECT u.id AS user_id,
             u.name,
             COALESCE(SUM(p.points), 0)::int AS total_points,
@@ -313,4 +322,65 @@ export async function getLeaderboard(
     totalPoints: row.total_points,
     predictionsCount: row.predictions_count,
   }));
+}
+
+/**
+ * Queries the match leaderboard with deterministic tie-breaking:
+ * 1. total_points DESC
+ * 2. scored_predictions_count DESC
+ * 3. earliest prediction timestamp (MIN(p.created_at) ASC)
+ * 4. user_id ASC
+ */
+export async function getLeaderboardPage(
+  matchId: string,
+  options: { limit?: number; offset?: number } = {},
+  db: Queryable = getDbPool(),
+): Promise<LeaderboardPageResult> {
+  const safeLimit = Math.max(1, Math.min(options.limit ?? 50, 100));
+  const safeOffset = Math.max(0, options.offset ?? 0);
+
+  const result = await db.query<LeaderboardRow>(
+    `WITH ranked AS (
+       SELECT u.id AS user_id,
+              u.name,
+              COALESCE(SUM(p.points), 0)::int AS total_points,
+              COUNT(p.id)::int AS predictions_count,
+              COUNT(p.id) FILTER (WHERE p.status = 'scored')::int AS scored_predictions_count,
+              MIN(p.created_at) AS first_prediction_at
+       FROM predictions p
+       INNER JOIN users u ON u.id = p.user_id
+       WHERE p.match_id = $1
+       GROUP BY u.id, u.name
+     )
+     SELECT ROW_NUMBER() OVER (
+              ORDER BY total_points DESC,
+                       scored_predictions_count DESC,
+                       first_prediction_at ASC,
+                       user_id ASC
+            )::int AS rank,
+            user_id,
+            name,
+            total_points,
+            predictions_count,
+            scored_predictions_count,
+            COUNT(*) OVER()::int AS total_entries
+     FROM ranked
+     ORDER BY rank ASC
+     LIMIT $2 OFFSET $3`,
+    [matchId, safeLimit, safeOffset],
+  );
+
+  const totalEntries = result.rows[0]?.total_entries ?? 0;
+
+  return {
+    totalEntries,
+    entries: result.rows.map((row) => ({
+      rank: row.rank,
+      userId: row.user_id,
+      name: row.name,
+      totalPoints: row.total_points,
+      predictionsCount: row.predictions_count,
+      scoredPredictionsCount: row.scored_predictions_count,
+    })),
+  };
 }

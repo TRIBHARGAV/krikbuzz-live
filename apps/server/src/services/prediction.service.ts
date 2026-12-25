@@ -1,4 +1,5 @@
 import type {
+  MatchLeaderboardResponse,
   MatchOverPredictionsResponse,
   MatchPredictionStatsResponse,
   PredictionBucket,
@@ -8,6 +9,7 @@ import type {
   UserPredictionsResponse,
 } from '@krikbuzz/shared';
 import type { Pool } from 'pg';
+import { logger } from '../config/logger';
 import { withTransaction } from '../db/client';
 import { DatabaseConflictError } from '../db/errors';
 import { findMatchById } from '../repositories/matches.repository';
@@ -17,6 +19,7 @@ import {
   findPredictionsByMatchAndOver,
   findUserPredictions,
   getInningsOverBallSummary,
+  getLeaderboardPage,
   getPredictionStatsByMatch,
   hasBallInInningsOver,
   markPredictionScored,
@@ -236,10 +239,50 @@ export async function getMatchPredictionStats(
   };
 }
 
+export type OverScoredListener = (result: ScoreOverResponse) => void;
+
+let onOverScoredListener: OverScoredListener | null = null;
+
+/**
+ * Registers a post-commit callback invoked when `scoreCompletedOver` awards
+ * points to at least one pending prediction.
+ */
+export function setOnOverScoredListener(
+  listener: OverScoredListener | null,
+): void {
+  onOverScoredListener = listener;
+}
+
+export async function getMatchLeaderboard(
+  matchId: string,
+  options: { limit?: number; offset?: number } = {},
+): Promise<MatchLeaderboardResponse> {
+  const match = await findMatchById(matchId);
+  if (!match) {
+    throw new AppError(404, 'MATCH_NOT_FOUND', `Match '${matchId}' not found`);
+  }
+
+  const limit = Math.max(1, Math.min(options.limit ?? 50, 100));
+  const offset = Math.max(0, options.offset ?? 0);
+
+  const page = await getLeaderboardPage(matchId, { limit, offset });
+
+  return {
+    matchId,
+    leaderboard: page.entries,
+    pagination: {
+      limit,
+      offset,
+      totalEntries: page.totalEntries,
+      hasMore: offset + page.entries.length < page.totalEntries,
+    },
+  };
+}
+
 /**
  * Scores all pending predictions for a completed over using persisted `balls`
  * data only. Idempotent: predictions already marked `'scored'` are never
- * awarded points twice.
+ * awarded points twice. Emits the post-commit listener only when `scoredCount > 0`.
  */
 export async function scoreCompletedOver(
   matchId: string,
@@ -247,7 +290,7 @@ export async function scoreCompletedOver(
   overNumber: number,
   pool?: Pool,
 ): Promise<ScoreOverResponse> {
-  return withTransaction(async (client) => {
+  const result = await withTransaction(async (client) => {
     const match = await findMatchById(matchId, client);
     if (!match) {
       throw new AppError(404, 'MATCH_NOT_FOUND', `Match '${matchId}' not found`);
@@ -319,4 +362,22 @@ export async function scoreCompletedOver(
       totalPointsAwarded,
     };
   }, pool);
+
+  if (result.scoredCount > 0 && onOverScoredListener) {
+    try {
+      onOverScoredListener(result);
+    } catch (err) {
+      logger.warn(
+        {
+          matchId,
+          inningsNumber,
+          overNumber,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        'Non-fatal error in post-commit over-scored listener',
+      );
+    }
+  }
+
+  return result;
 }

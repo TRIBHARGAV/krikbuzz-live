@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import type {
+  ScoreOverResponse,
   WsBallDeliveryMessage,
   WsClientMessage,
   WsServerMessage,
@@ -496,6 +497,39 @@ export class WebSocketHub {
   public broadcastBallDelivery(result: PersistDeliveryResult): number {
     const message = buildBallDeliveryMessage(result.ball, result.innings);
     return this.broadcastToMatch(result.ball.matchId, message);
+  }
+
+  /**
+   * Broadcasts a post-commit over-scoring notification to subscribers of `matchId`.
+   * Only emits when `scoredCount > 0` so duplicate scoring attempts never emit.
+   */
+  public broadcastPredictionOverScored(result: ScoreOverResponse): number {
+    if (result.scoredCount <= 0) {
+      return 0;
+    }
+
+    try {
+      return this.broadcastToMatch(result.matchId, {
+        type: 'prediction_over_scored',
+        matchId: result.matchId,
+        inningsNumber: result.inningsNumber,
+        overNumber: result.overNumber,
+        actualRuns: result.actualRuns,
+        actualBucket: result.actualBucket,
+        scoredCount: result.scoredCount,
+        totalPointsAwarded: result.totalPointsAwarded,
+        leaderboardUpdated: true,
+      });
+    } catch (err) {
+      logger.warn(
+        {
+          matchId: result.matchId,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        'Failed to broadcast prediction_over_scored event',
+      );
+      return 0;
+    }
   }
 
   /**

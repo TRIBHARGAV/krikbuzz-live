@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  getMatchLeaderboardController,
   getMatchOverPredictionsController,
   getMatchPredictionStatsController,
   getMyPredictionsController,
@@ -17,6 +18,7 @@ predictionRouter.get(
   getMatchOverPredictionsController,
 );
 predictionRouter.get('/:matchId/stats', getMatchPredictionStatsController);
+predictionRouter.get('/:matchId/leaderboard', getMatchLeaderboardController);
 predictionRouter.post(
   '/:matchId/score',
   authenticate,
