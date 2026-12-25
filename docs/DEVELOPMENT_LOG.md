@@ -117,4 +117,33 @@
   - Confirmed zero backend secrets (`DATABASE_URL`, `JWT_SECRET`, `service_role`, `AIza`) in `apps/web/src` and `apps/web/tests`.
 - **Remaining Work & Next Module:**
   - **Module 05:** Complete.
-  - **Module 06:** Over-by-over predictions and live leaderboard.
+  - **Module 06, Stage 6.1:** Completed below.
+  - **Module 06, Stage 6.2:** Leaderboard APIs and real-time prediction/leaderboard updates.
+
+---
+
+## 2026-12-25 — Module 06, Stage 6.1: Prediction Backend Foundation
+
+- **Objective:** Implement over-by-over prediction contracts, REST APIs, transactional over-start locking, concurrent duplicate prevention, and idempotent scoring from persisted ball data.
+- **Files Created:**
+  - `database/migrations/003_prediction_scoring_status.sql`
+  - `apps/server/src/services/prediction.service.ts`
+  - `apps/server/src/validators/prediction.validator.ts`
+  - `apps/server/src/controllers/prediction.controller.ts`
+  - `apps/server/src/routes/prediction.routes.ts`
+  - `apps/server/tests/prediction.unit.test.ts`
+  - `apps/server/tests/prediction.integration.test.ts`
+- **Files Modified:**
+  - `packages/shared/src/index.ts`
+  - `apps/server/src/repositories/predictions.repository.ts`
+  - `apps/server/src/routes/index.ts`
+  - `apps/server/src/simulator/ballSimulator.ts`
+  - `README.md`
+  - `ARCHITECTURE.md`
+  - `docs/DEVELOPMENT_LOG.md`
+- **Features Implemented:**
+  - `POST /api/predictions`, `GET /api/predictions/me`, `GET /api/predictions/:matchId/over/:inningsNumber/:overNumber`, `GET /api/predictions/:matchId/stats`, and admin `POST /api/predictions/:matchId/score`.
+  - Transactional over-start lock (`SELECT ... FOR UPDATE` on `innings` + `hasBallInInningsOver`) and `409 DUPLICATE_PREDICTION` on `uq_predictions_user_over`.
+  - Scoring (`10` exact, `3` adjacent, `0` non-adjacent) calculated strictly from persisted `balls` with `status = 'pending'` guard to prevent double-awarding, wired to `BallSimulator` on over/innings completion.
+- **Remaining Work & Next Stage:**
+  - **Stage 6.2:** Leaderboard API and frontend prediction/leaderboard integration.

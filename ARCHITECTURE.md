@@ -199,8 +199,9 @@ erDiagram
 - **Extras vs. Legal Balls (`balls` & `innings`):**
   - `chk_balls_extra_legal` enforces at the database layer that `wide` and `no_ball` deliveries always carry `is_legal_delivery = FALSE`.
   - `saveBall` wraps the `INSERT INTO balls` and `UPDATE innings` inside a single PostgreSQL transaction, incrementing `innings.legal_balls` only when `is_legal_delivery = TRUE`.
-- **Single Prediction Per User Per Over (`predictions`):**
+- **Single Prediction Per User Per Over & Idempotent Scoring (`predictions`):**
   - `CONSTRAINT uq_predictions_user_over UNIQUE (match_id, user_id, innings_number, over_number)` prevents duplicate over predictions even under concurrent client retries.
+  - `003_prediction_scoring_status.sql` adds `status` (`'pending' | 'scored'`) and `scored_at`; `submitPrediction` locks the `innings` row with `SELECT ... FOR UPDATE` to enforce over-start locking, and `scoreCompletedOver` computes `10` (exact) / `3` (adjacent) / `0` (non-adjacent) points strictly from persisted `balls` while updating only `status = 'pending'` rows so points are never awarded twice.
   - Indexes on `(match_id, innings_number, over_number)` and `(match_id, user_id)` support fast over settlement and leaderboard aggregation (`SUM(points)`).
 - **Single AI Commentary Per Ball (`ai_commentary`):**
   - `CONSTRAINT uq_ai_commentary_match_seq UNIQUE (match_id, ball_seq)` plus composite `FOREIGN KEY (match_id, ball_seq) REFERENCES balls (match_id, seq)` prevents duplicate or orphaned AI commentary rows.

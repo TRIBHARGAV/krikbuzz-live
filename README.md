@@ -2,8 +2,8 @@
 
 **Krikbuzz Live** is a mobile-first, real-time cricket match centre engineered to deliver low-latency ball-by-ball updates, live fan engagement, and AI-assisted match insights for large concurrent audiences.
 
-> **Current Stage:** **Module 05, Stage 5.4 — End-to-End Verification & Hardening** (Module 05 complete alongside Modules 01–04).  
-> Predictions, live leaderboard, fan chat, Redis Pub/Sub, and Gemini AI pipelines are deferred to Module 06+.
+> **Current Stage:** **Module 06, Stage 6.1 — Prediction Backend Foundation** (Complete alongside Modules 01–05).  
+> Stage 6.2+ (leaderboard APIs, prediction WebSocket/frontend UI, fan chat, Redis Pub/Sub, and Gemini AI pipelines) are deferred to upcoming stages/modules.
 
 ---
 
@@ -241,7 +241,7 @@ Once `DATABASE_URL` is set in root `.env`:
 | `players` | Fictional/match roster players | `UNIQUE (name, team)`, `idx_players_team` |
 | `innings` | Per-innings score, wickets, and legal balls | `FK match_id`, `UNIQUE (match_id, innings_number)`, `idx_innings_match_id` |
 | `balls` | Permanent ball-by-ball ledger | `UNIQUE (match_id, seq)`, wide/no-ball `is_legal_delivery = FALSE` check, `idx_balls_match_id`, `idx_balls_innings_id`, `idx_balls_seq`, `idx_balls_match_seq` |
-| `predictions` | Fan over predictions (`'0-5'`, `'6-10'`, `'11+'`) | `UNIQUE (match_id, user_id, innings_number, over_number)`, indexes on `(match_id, innings_number, over_number)` and `(match_id, user_id)` |
+| `predictions` | Fan over predictions (`'0-5'`, `'6-10'`, `'11+'`, `status`: `'pending' \| 'scored'`, `scored_at`) | `UNIQUE (match_id, user_id, innings_number, over_number)`, indexes on `(match_id, innings_number, over_number)`, `(match_id, user_id)`, and `(match_id, innings_number, over_number, status)` |
 | `chat_messages` | Match fan chat + moderation status | `FK match_id`, `FK user_id`, `idx_chat_messages_match_created` |
 | `ai_commentary` | Stored AI commentary per delivery | `UNIQUE (match_id, ball_seq)`, composite `FK (match_id, ball_seq) -> balls(match_id, seq)` |
 
@@ -356,8 +356,23 @@ Authenticates an existing user and returns a signed HS256 JWT.
    ```
 2. `authenticate` (`apps/server/src/middleware/auth.ts`) verifies the JWT signature and expiration using `JWT_SECRET`, extracts `{ sub, role }`, and populates `req.user = { id, role }`. Missing, invalid, or expired tokens return `401`.
 3. `requireRole(...allowedRoles)` enforces RBAC (`401` if unauthenticated, `403` if authenticated without permission):
-   - `requireFan` (`fan` or `admin`): Prepared for predictions and fan chat submission.
-   - `requireAdmin` (`admin` only): Prepared for match simulator controls and admin actions.
+   - `requireFan` (`fan` or `admin`): Used by `POST /api/predictions` and `GET /api/predictions/me` (and prepared for fan chat submission).
+   - `requireAdmin` (`admin` only): Used by `POST /api/predictions/:matchId/score` (and prepared for match simulator controls).
+
+### Over-by-Over Prediction API & Scoring Rules (Module 06, Stage 6.1)
+
+- **Endpoints:**
+  - `POST /api/predictions` (`authenticate`, `requireFan`): Submit `{ matchId, inningsNumber, overNumber, bucket }` (`'0-5'`, `'6-10'`, `'11+'`). Locked once the over starts (`409 OVER_LOCKED`) and restricted to one prediction per `(match_id, user_id, innings_number, over_number)` (`409 DUPLICATE_PREDICTION`).
+  - `GET /api/predictions/me?matchId=<id>` (`authenticate`, `requireFan`): Authenticated user's prediction history for a match.
+  - `GET /api/predictions/:matchId/over/:inningsNumber/:overNumber`: Predictions submitted for a specific match over.
+  - `GET /api/predictions/:matchId/stats`: Aggregate prediction counts by bucket, pending/scored counts, and total points awarded.
+  - `POST /api/predictions/:matchId/score` (`authenticate`, `requireAdmin`): Score a completed over from persisted `balls` data (also triggered automatically by `BallSimulator` on over completion).
+- **Scoring Specification:**
+  - Actual over runs (`SUM(total_runs)` from `balls`): `0–5` -> `'0-5'`, `6–10` -> `'6-10'`, `11+` -> `'11+'`.
+  - **Exact match:** `10` points.
+  - **Adjacent bucket** (`'0-5'` ↔ `'6-10'`, `'6-10'` ↔ `'11+'`): `3` points.
+  - **Non-adjacent:** `0` points.
+  - Scoring updates only rows with `status = 'pending'` inside a `SELECT ... FOR UPDATE` transaction, guaranteeing points can never be awarded twice.
 
 ### Secure Admin Bootstrap (Operator-Only)
 
@@ -409,7 +424,7 @@ npm run auth:create-admin
 - [x] 3. Continuous ball-by-ball simulator
 - [x] 4. WebSocket-based real-time broadcasting
 - [x] 5. Sequence-based missed-ball recovery
-- [ ] 6. Over-by-over predictions
+- [x] 6. Over-by-over predictions (Backend API, locking, and idempotent scoring complete; frontend UI in upcoming stage)
 - [ ] 7. Live leaderboard
 - [ ] 8. Real-time fan chat
 - [ ] 9. AI chat moderation
@@ -458,3 +473,4 @@ In production, **a standard Next.js HTTP rewrite does not automatically handle W
 | Module 05 (5.1–5.2) | Assisted with `WebSocketHub` (`/ws`), shared WS contracts, `deliveryReplay.service.ts`, post-commit broadcasting, and replay/handover tests | Verified room isolation, rollback non-broadcast, concurrent replay handover, and live Supabase WS tests |
 | Module 05 (5.3) | Assisted with `useMatchSocket`, `matchState.ts`, `LiveScoreboardCard`, `WsStatusBadge`, and frontend unit/component tests | Verified live API/WS state transitions, duplicate seq prevention, REST reconciliation, and `typecheck`/`lint`/`test`/`build` |
 | Module 05 (5.4) | Assisted with `useMatchSocket` `initialSeq` reconnect hardening, `module05.e2e.integration.test.ts`, and `matchCentre.unit.test.tsx` status/isolation tests | Verified full Simulator -> PostgreSQL -> WS broadcast -> replay -> REST scorecard E2E pipeline, secret scan, and all root checks |
+| Module 06 (6.1) | Assisted with `003_prediction_scoring_status.sql`, `prediction.service.ts`, `prediction.validator.ts`, `prediction.controller.ts`, `prediction.routes.ts`, and unit/integration tests | Verified bucket scoring (`10`/`3`/`0`), over locking, concurrent duplicate handling, idempotent scoring, and all root checks |

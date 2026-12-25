@@ -98,6 +98,8 @@ export interface InningsScoringOptions {
 
 export type PredictionBucket = '0-5' | '6-10' | '11+';
 
+export type PredictionStatus = 'pending' | 'scored';
+
 export type ModerationStatus = 'pending' | 'approved' | 'flagged' | 'blocked';
 
 export interface PublicUser {
@@ -192,7 +194,58 @@ export interface PredictionRecord {
   overNumber: number;
   bucket: PredictionBucket;
   points: number;
+  status: PredictionStatus;
+  scoredAt: string | null;
   createdAt: string;
+}
+
+export interface SubmitPredictionRequest {
+  matchId: string;
+  inningsNumber: number;
+  overNumber: number;
+  bucket: PredictionBucket;
+}
+
+export interface SubmitPredictionResponse {
+  prediction: PredictionRecord;
+}
+
+export interface UserPredictionsResponse {
+  matchId: string;
+  predictions: PredictionRecord[];
+}
+
+export interface MatchOverPredictionsResponse {
+  matchId: string;
+  inningsNumber: number;
+  overNumber: number;
+  predictions: PredictionRecord[];
+}
+
+export interface PredictionBucketCount {
+  bucket: PredictionBucket;
+  count: number;
+}
+
+export interface MatchPredictionStatsResponse {
+  matchId: string;
+  inningsNumber?: number;
+  overNumber?: number;
+  totalPredictions: number;
+  scoredPredictions: number;
+  pendingPredictions: number;
+  totalPointsAwarded: number;
+  buckets: PredictionBucketCount[];
+}
+
+export interface ScoreOverResponse {
+  matchId: string;
+  inningsNumber: number;
+  overNumber: number;
+  actualRuns: number;
+  actualBucket: PredictionBucket;
+  scoredCount: number;
+  totalPointsAwarded: number;
 }
 
 export interface LeaderboardEntry {

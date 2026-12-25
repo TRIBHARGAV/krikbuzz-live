@@ -23,6 +23,7 @@ import {
   type PersistDeliveryInput,
   type PersistDeliveryResult,
 } from '../services/deliveryPersistence.service';
+import { scoreCompletedOver } from '../services/prediction.service';
 
 export interface GeneratedDelivery extends DeliveryInput {
   commentary: string;
@@ -794,6 +795,11 @@ export class BallSimulator {
 
       this.onDeliveryListener?.(result);
 
+      const completedInningsNumber = this.currentInnings.inningsNumber;
+      const shouldScoreOver =
+        (result.ball.isLegalDelivery && result.innings.legalBalls % 6 === 0) ||
+        result.innings.inningsCompleted;
+
       if (result.innings.inningsCompleted) {
         const nextInnings = this.allInnings.find(
           (i) => i.inningsNumber === this.currentInnings!.inningsNumber + 1,
@@ -824,6 +830,30 @@ export class BallSimulator {
             this.timer = null;
           }
           await this.releaseWorkerLock();
+        }
+      }
+
+      if (shouldScoreOver) {
+        try {
+          await scoreCompletedOver(
+            this.matchId,
+            completedInningsNumber,
+            result.ball.overNumber,
+            pool,
+          );
+        } catch (scoreErr) {
+          logger.warn(
+            {
+              matchId: this.matchId,
+              inningsNumber: completedInningsNumber,
+              overNumber: result.ball.overNumber,
+              err:
+                scoreErr instanceof Error
+                  ? scoreErr.message
+                  : String(scoreErr),
+            },
+            'Non-fatal error while scoring completed over predictions',
+          );
         }
       }
 
