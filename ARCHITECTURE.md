@@ -63,10 +63,11 @@ flowchart TD
 ## 3. Component Responsibilities
 
 ### Frontend Responsibilities (`apps/web`)
-- **Implemented (Module 01):**
+- **Implemented (Modules 01 & 05 Stage 5.3):**
   - Render a mobile-first, accessible Match Centre shell with a lightweight light-mode palette and emerald pitch accents.
-  - Dynamically verify backend health via `/api/health` and surface `Checking`, `Connected`, and `Unreachable` states with a manual retry control.
-  - Explicitly distinguish API connectivity from match simulator status so users never see fabricated scores or false live badges.
+  - Dynamically verify backend health via `/api/health` and load persisted match data via `/api/matches`, `/api/matches/:id/scorecard`, and `/api/matches/:id/players`.
+  - Maintain a single `useMatchSocket` WebSocket connection per active match with `lastSeq` recovery, exponential backoff + random jitter, browser `offline`/`online` handling, duplicate-sequence filtering, and REST reconciliation on reconnect.
+  - Explicitly distinguish API connectivity, WebSocket stream status, and match status so users never see fabricated scores.
 - **Proposed (Future Modules):**
   - Maintain a single resilient WebSocket connection per active tab with exponential backoff and `lastSeq` tracking.
   - Render ball-by-ball scoreboard updates, over predictions, leaderboard standings, moderated fan chat, AI summaries, voice Q&A input, and offline PWA cached scorecards.

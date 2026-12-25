@@ -62,4 +62,36 @@
   - Full suite (`npm run test`): **15/15 test files passed, 75/75 tests passed**.
   - `npm run typecheck`, `npm run lint`, and `npm run build`: **PASS** (exit `0`).
 - **Remaining Work & Next Stage:**
-  - **Stage 5.3:** Frontend WebSocket client hook and live Match Centre scoreboard UI.
+  - **Stage 5.3:** Completed below.
+  - **Stage 5.4:** Module 05 end-to-end verification and hardening.
+
+---
+
+## 2026-12-25 — Module 05, Stage 5.3: Frontend Live Match Centre & WebSocket Integration
+
+- **Objective:** Implement the frontend WebSocket client (`useMatchSocket`), REST scorecard/balls/players integration, duplicate-sequence prevention, reconnect reconciliation, and mobile-first Live Match Centre UI.
+- **Files Created:**
+  - `apps/web/src/lib/matchState.ts`
+  - `apps/web/src/hooks/useMatchSocket.ts`
+  - `apps/web/src/components/WsStatusBadge.tsx`
+  - `apps/web/src/components/LiveScoreboardCard.tsx`
+  - `apps/web/vitest.config.mts`
+  - `apps/web/tests/matchCentre.unit.test.tsx`
+- **Files Modified:**
+  - `apps/web/src/lib/api.ts`
+  - `apps/web/src/components/MatchCentreShell.tsx`
+  - `apps/web/package.json`
+  - `package.json`
+  - `README.md`
+  - `ARCHITECTURE.md`
+  - `docs/DEVELOPMENT_LOG.md`
+- **Features Implemented:**
+  - `useMatchSocket` connecting to `/ws`, subscribing with `lastSeq`, handling `connected`/`subscribed`/`ball_delivery`/`replay_complete`/`match_status`/`pong`/`error`, reconnecting with capped exponential backoff + jitter, and responding to browser `offline`/`online` events.
+  - Pure state reconcilers (`applyBallDeliveryToScorecard`, `applyMatchStatusToScorecard`, `mergeMissedBallsIntoScorecard`) enforcing sequence deduplication and REST reconciliation.
+  - `LiveScoreboardCard` & `WsStatusBadge` displaying batting/bowling teams, runs/wickets, legal-ball overs, CRR, recent ball-by-ball feed, and persisted player stats.
+- **Tests Executed & Results:**
+  - Added `apps/web/tests/matchCentre.unit.test.tsx` (5 tests).
+  - Full workspace suite (`npm run test`): **16/16 test files passed, 80/80 tests passed** (`75` server + `5` web).
+  - `npm run typecheck`, `npm run lint`, and `npm run build`: **PASS** (exit `0`).
+- **Remaining Work & Next Stage:**
+  - **Stage 5.4:** Module 05 end-to-end verification and hardening.
