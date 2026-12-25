@@ -1,0 +1,85 @@
+import type {
+  MatchBallsResponse,
+  MatchDetailResponse,
+  MatchListResponse,
+  MatchPlayersResponse,
+  MatchScorecardResponse,
+} from '@krikbuzz/shared';
+import type { Request, Response } from 'express';
+import {
+  getMatchBallsSince,
+  getMatchDetail,
+  getMatchesList,
+  getMatchPlayersWithStats,
+  getMatchScoreboard,
+} from '../services/matchRead.service';
+import { AppError } from '../utils/AppError';
+import { matchBallsQuerySchema } from '../validators/match.validator';
+
+function getMatchIdParam(req: Request): string {
+  const id = req.params.id;
+  if (typeof id !== 'string' || id.trim().length === 0) {
+    throw new AppError(400, 'INVALID_MATCH_ID', 'Match ID parameter is required');
+  }
+  return id.trim();
+}
+
+export async function listMatchesController(
+  _req: Request,
+  res: Response<MatchListResponse>,
+): Promise<void> {
+  const result = await getMatchesList();
+  res.status(200).json(result);
+}
+
+export async function getMatchByIdController(
+  req: Request,
+  res: Response<MatchDetailResponse>,
+): Promise<void> {
+  const matchId = getMatchIdParam(req);
+  const result = await getMatchDetail(matchId);
+  res.status(200).json(result);
+}
+
+export async function getMatchBallsController(
+  req: Request,
+  res: Response<MatchBallsResponse>,
+): Promise<void> {
+  const matchId = getMatchIdParam(req);
+  const parsed = matchBallsQuerySchema.safeParse({
+    since: req.query.since,
+    limit: req.query.limit,
+  });
+
+  if (!parsed.success) {
+    const message = parsed.error.issues
+      .map((issue) => issue.message)
+      .join('; ');
+    throw new AppError(400, 'VALIDATION_ERROR', message);
+  }
+
+  const result = await getMatchBallsSince(
+    matchId,
+    parsed.data.since,
+    parsed.data.limit,
+  );
+  res.status(200).json(result);
+}
+
+export async function getMatchScorecardController(
+  req: Request,
+  res: Response<MatchScorecardResponse>,
+): Promise<void> {
+  const matchId = getMatchIdParam(req);
+  const result = await getMatchScoreboard(matchId);
+  res.status(200).json(result);
+}
+
+export async function getMatchPlayersController(
+  req: Request,
+  res: Response<MatchPlayersResponse>,
+): Promise<void> {
+  const matchId = getMatchIdParam(req);
+  const result = await getMatchPlayersWithStats(matchId);
+  res.status(200).json(result);
+}

@@ -1,0 +1,276 @@
+/**
+ * Shared API contracts and domain types for Krikbuzz Live.
+ * Module 02 adds database-backed entity contracts alongside Module 01 health types.
+ */
+
+export interface HealthResponse {
+  status: 'ok';
+}
+
+export interface ApiErrorDetail {
+  code: string;
+  message: string;
+}
+
+export interface ApiErrorResponse {
+  error: ApiErrorDetail;
+}
+
+export type ApiConnectionStatus = 'checking' | 'connected' | 'disconnected';
+
+export type UserRole = 'fan' | 'admin';
+
+export type MatchStatus = 'scheduled' | 'live' | 'innings_break' | 'completed';
+
+export type PlayerRole = 'batter' | 'bowler' | 'all_rounder' | 'wicket_keeper';
+
+export type ExtraType = 'wide' | 'no_ball' | 'bye' | 'leg_bye';
+
+export type DeliveryKind = 'normal' | ExtraType;
+
+export type BatterRuns = 0 | 1 | 2 | 3 | 4 | 6;
+
+export const ALLOWED_BATTER_RUNS: readonly BatterRuns[] = [0, 1, 2, 3, 4, 6];
+
+export type WicketType =
+  | 'bowled'
+  | 'caught'
+  | 'lbw'
+  | 'run_out'
+  | 'stumped'
+  | 'hit_wicket';
+
+export interface DeliveryInput {
+  runsOffBat: number;
+  extras: number;
+  extraType: ExtraType | null;
+  isLegalDelivery?: boolean;
+  wicket: boolean;
+  wicketType: WicketType | null;
+  dismissedPlayer: string | null;
+  striker?: string;
+  nonStriker?: string;
+}
+
+export interface ValidatedDelivery {
+  kind: DeliveryKind;
+  runsOffBat: BatterRuns;
+  extras: number;
+  extraType: ExtraType | null;
+  totalRuns: number;
+  isLegalDelivery: boolean;
+  wicket: boolean;
+  wicketType: WicketType | null;
+  dismissedPlayer: string | null;
+}
+
+export interface InningsScoreSummary {
+  totalRuns: number;
+  wickets: number;
+  legalBalls: number;
+  overs: string;
+  completedOvers: number;
+  ballsInCurrentOver: number;
+  currentRunRate: number;
+}
+
+export interface OverAndBallPosition {
+  overNumber: number;
+  ballNumber: number;
+  overs: string;
+}
+
+export interface InningsScoringState {
+  totalRuns: number;
+  wickets: number;
+  legalBalls: number;
+  extras: number;
+  runsOffBat: number;
+  overs: string;
+  currentRunRate: number;
+  inningsCompleted: boolean;
+}
+
+export interface InningsScoringOptions {
+  maxOvers?: number;
+  markCompleted?: boolean;
+}
+
+export type PredictionBucket = '0-5' | '6-10' | '11+';
+
+export type ModerationStatus = 'pending' | 'approved' | 'flagged' | 'blocked';
+
+export interface PublicUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: AuthUser;
+}
+
+export interface SignupRequest {
+  email: string;
+  password: string;
+  name: string;
+}
+
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface MatchRecord {
+  id: string;
+  title: string;
+  status: MatchStatus;
+  currentInnings: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlayerRecord {
+  id: string;
+  name: string;
+  team: string;
+  role: PlayerRole;
+  createdAt: string;
+}
+
+export interface InningsRecord {
+  id: string;
+  matchId: string;
+  inningsNumber: number;
+  battingTeam: string;
+  bowlingTeam: string;
+  totalRuns: number;
+  wickets: number;
+  legalBalls: number;
+  createdAt: string;
+}
+
+export interface BallRecord {
+  id: string;
+  matchId: string;
+  inningsId: string;
+  seq: number;
+  overNumber: number;
+  ballNumber: number;
+  striker: string;
+  nonStriker: string;
+  bowler: string;
+  runsOffBat: number;
+  extras: number;
+  extraType: ExtraType | null;
+  totalRuns: number;
+  isLegalDelivery: boolean;
+  wicket: boolean;
+  wicketType: WicketType | null;
+  dismissedPlayer: string | null;
+  commentary: string;
+  idempotencyKey?: string | null;
+  createdAt: string;
+}
+
+export interface PredictionRecord {
+  id: string;
+  matchId: string;
+  userId: string;
+  inningsNumber: number;
+  overNumber: number;
+  bucket: PredictionBucket;
+  points: number;
+  createdAt: string;
+}
+
+export interface LeaderboardEntry {
+  userId: string;
+  name: string;
+  totalPoints: number;
+  predictionsCount: number;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  matchId: string;
+  userId: string;
+  userName?: string;
+  userRole?: UserRole;
+  text: string;
+  moderationStatus: ModerationStatus;
+  createdAt: string;
+}
+
+export interface AiCommentaryRecord {
+  id: string;
+  matchId: string;
+  ballSeq: number;
+  commentary: string;
+  createdAt: string;
+}
+
+export interface InningsScoreboardItem extends InningsRecord {
+  overs: string;
+  currentRunRate: number;
+}
+
+export interface MatchListResponse {
+  matches: MatchRecord[];
+}
+
+export interface MatchDetailResponse {
+  match: MatchRecord;
+  innings: InningsScoreboardItem[];
+}
+
+export interface MatchBallsResponse {
+  balls: BallRecord[];
+}
+
+export interface PlayerMatchStats {
+  playerId: string;
+  name: string;
+  team: string;
+  role: PlayerRole;
+  batting: {
+    runs: number;
+    ballsFaced: number;
+    fours: number;
+    sixes: number;
+    isOut: boolean;
+  };
+  bowling: {
+    legalBalls: number;
+    overs: string;
+    runsConceded: number;
+    wickets: number;
+  };
+}
+
+export interface MatchPlayersResponse {
+  matchId: string;
+  players: PlayerMatchStats[];
+}
+
+export interface MatchScorecardResponse {
+  match: MatchRecord;
+  status: MatchStatus;
+  currentInningsNumber: number;
+  currentInnings: InningsScoreboardItem | null;
+  innings: InningsScoreboardItem[];
+  latestSeq: number;
+  recentBalls: BallRecord[];
+  players: PlayerRecord[];
+}

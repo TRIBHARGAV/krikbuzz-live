@@ -1,0 +1,304 @@
+# Krikbuzz Live — System Architecture
+
+> **Status Note:** This document clearly separates **Implemented (Modules 01 & 02)** components from **Proposed Architecture (Modules 03+)**. Live Supabase migration execution requires `DATABASE_URL` in `.env`, and no load-test traffic benchmarks are claimed at this stage.
+
+---
+
+## 1. System Overview
+
+Krikbuzz Live is a mobile-first real-time cricket match centre built as a TypeScript monorepo (`@krikbuzz/web`, `@krikbuzz/server`, `@krikbuzz/shared`).
+
+- **Implemented (Modules 01 & 02):**
+  - Clean separation between the Next.js App Router frontend (`:3000`) and the Express 5 API server (`:4000`).
+  - Shared compile-time domain and API contracts in `packages/shared`.
+  - Development HTTP rewrite proxying `/api/*` from `:3000` to `:4000`.
+  - Express wrapped in Node's `http.createServer(app)` with graceful `SIGINT`/`SIGTERM` shutdown (draining both HTTP connections and the PostgreSQL pool) and an attachment point for `ws` WebSocket upgrades.
+  - Supabase PostgreSQL database layer (`apps/server/src/db/`), versioned SQL migration (`database/migrations/001_initial_schema.sql`), idempotent demo seed (`database/seed.sql`), and parameterized domain repositories (`apps/server/src/repositories/`).
+- **Proposed (Future Modules):**
+  - JWT authentication, continuous single-leader ball-by-ball simulator, Redis Pub/Sub event distribution, WebSocket broadcast gateway with sequence-based replay, and asynchronous Gemini AI workers.
+
+---
+
+## 2. Architecture Diagram (Current & Target State)
+
+```mermaid
+flowchart TD
+    Client["Mobile & Desktop Clients (Browser / PWA)"]
+    Proxy["Reverse Proxy (Nginx / Caddy / ALB - Single Public Origin)"]
+
+    subgraph Frontend["Frontend Tier (Implemented Shell: Module 01)"]
+        Next["Next.js App Router (:3000)"]
+    end
+
+    subgraph Backend["Backend Tier (:4000)"]
+        Express["Express 5 REST API (Implemented: /api/health)"]
+        Repos["PostgreSQL Repositories & DB Pool (Implemented: Module 02)"]
+        WS["ws WebSocket Gateway (Proposed: /ws)"]
+        Sim["Single Active Match Simulator (Proposed)"]
+        AI["Async AI Workers - Gemini API (Proposed)"]
+    end
+
+    subgraph Data["State & Scaling Tier"]
+        Redis["Redis Pub/Sub + Replay Stream (Proposed)"]
+        PG["Supabase PostgreSQL (Schema & Repos Implemented: Module 02)"]
+    end
+
+    Client -->|"HTTPS + WSS"| Proxy
+    Proxy -->|"/*"| Next
+    Proxy -->|"/api/*"| Express
+    Proxy -->|"/ws (HTTP Upgrade)"| WS
+
+    Express --> Repos
+    Repos --> PG
+    Sim -->|"Persist balls + seq"| Repos
+    Sim -->|"Publish ball + seq"| Redis
+    Redis -->|"Fan-out to API instances"| WS
+    WS -->|"Broadcast / Replay"| Client
+    Redis -->|"Non-blocking queue"| AI
+    AI -->|"Commentary / Moderation / Q&A"| Repos
+```
+
+---
+
+## 3. Component Responsibilities
+
+### Frontend Responsibilities (`apps/web`)
+- **Implemented (Module 01):**
+  - Render a mobile-first, accessible Match Centre shell with a lightweight light-mode palette and emerald pitch accents.
+  - Dynamically verify backend health via `/api/health` and surface `Checking`, `Connected`, and `Unreachable` states with a manual retry control.
+  - Explicitly distinguish API connectivity from match simulator status so users never see fabricated scores or false live badges.
+- **Proposed (Future Modules):**
+  - Maintain a single resilient WebSocket connection per active tab with exponential backoff and `lastSeq` tracking.
+  - Render ball-by-ball scoreboard updates, over predictions, leaderboard standings, moderated fan chat, AI summaries, voice Q&A input, and offline PWA cached scorecards.
+
+### Backend Responsibilities (`apps/server`)
+- **Implemented (Modules 01 & 02):**
+  - Validate environment variables at boot with Zod `4.6.7` (`NODE_ENV`, `PORT`, `CLIENT_URL`, `DATABASE_URL`, `DATABASE_SSL`, `DB_POOL_MAX`, and optional future keys).
+  - Enforce HTTP security headers (`helmet`), explicit CORS origin checks, conservative JSON body limits (`100kb`), centralized error handling without secret/stack leaks, and Pino structured logging.
+  - Manage Supabase PostgreSQL pooling, transactions, explicit missing-configuration errors (`DatabaseNotConfiguredError`), SQLSTATE constraint mapping (`mapPostgresError`), migrations, idempotent demo seeding, and parameterized repositories.
+  - Bind Express to an explicit Node `http.Server` and handle `SIGINT`/`SIGTERM` cleanly.
+- **Proposed (Future Modules):**
+  - Role-based JWT authentication (`fan` and `admin`), match administration endpoints, ball-by-ball simulation, WebSocket room management, prediction scoring, chat moderation, and AI enrichment.
+
+---
+
+## 4. Database Architecture & Entity Relationships (Implemented: Module 02)
+
+Schema defined in `database/migrations/001_initial_schema.sql` with parameterized repositories in `apps/server/src/repositories/`.
+
+### Entity Relationship Diagram
+
+```mermaid
+erDiagram
+    users ||--o{ predictions : "submits"
+    users ||--o{ chat_messages : "posts"
+    matches ||--|{ innings : "has"
+    matches ||--o{ balls : "records"
+    matches ||--o{ predictions : "receives"
+    matches ||--o{ chat_messages : "hosts"
+    matches ||--o{ ai_commentary : "enriches"
+    innings ||--o{ balls : "contains"
+    balls ||--o| ai_commentary : "referenced_by_(match_id,ball_seq)"
+
+    users {
+        uuid id PK
+        text email UK
+        text password_hash
+        text name
+        text role
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    matches {
+        text id PK
+        text title
+        text status
+        smallint current_innings
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    players {
+        uuid id PK
+        text name
+        text team
+        text role
+        timestamptz created_at
+    }
+
+    innings {
+        uuid id PK
+        text match_id FK
+        smallint innings_number
+        text batting_team
+        text bowling_team
+        integer total_runs
+        smallint wickets
+        integer legal_balls
+        timestamptz created_at
+    }
+
+    balls {
+        uuid id PK
+        text match_id FK
+        uuid innings_id FK
+        integer seq
+        smallint over_number
+        smallint ball_number
+        text striker
+        text non_striker
+        text bowler
+        smallint runs_off_bat
+        smallint extras
+        text extra_type
+        smallint total_runs
+        boolean is_legal_delivery
+        boolean wicket
+        text wicket_type
+        text dismissed_player
+        text commentary
+        timestamptz created_at
+    }
+
+    predictions {
+        uuid id PK
+        text match_id FK
+        uuid user_id FK
+        smallint innings_number
+        smallint over_number
+        text bucket
+        integer points
+        timestamptz created_at
+    }
+
+    chat_messages {
+        uuid id PK
+        text match_id FK
+        uuid user_id FK
+        text text
+        text moderation_status
+        timestamptz created_at
+    }
+
+    ai_commentary {
+        uuid id PK
+        text match_id FK
+        integer ball_seq
+        text commentary
+        timestamptz created_at
+    }
+```
+
+### Key Integrity Rules, Constraints, and Indexes
+
+- **Monotonic Ball Sequence (`balls`):**
+  - `CONSTRAINT uq_balls_match_seq UNIQUE (match_id, seq)` guarantees each sequence number appears at most once per match.
+  - Indexes `idx_balls_match_id`, `idx_balls_innings_id`, `idx_balls_seq`, and `idx_balls_match_seq` optimize missed-ball replay (`WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC`) and scorecard assembly.
+- **Extras vs. Legal Balls (`balls` & `innings`):**
+  - `chk_balls_extra_legal` enforces at the database layer that `wide` and `no_ball` deliveries always carry `is_legal_delivery = FALSE`.
+  - `saveBall` wraps the `INSERT INTO balls` and `UPDATE innings` inside a single PostgreSQL transaction, incrementing `innings.legal_balls` only when `is_legal_delivery = TRUE`.
+- **Single Prediction Per User Per Over (`predictions`):**
+  - `CONSTRAINT uq_predictions_user_over UNIQUE (match_id, user_id, innings_number, over_number)` prevents duplicate over predictions even under concurrent client retries.
+  - Indexes on `(match_id, innings_number, over_number)` and `(match_id, user_id)` support fast over settlement and leaderboard aggregation (`SUM(points)`).
+- **Single AI Commentary Per Ball (`ai_commentary`):**
+  - `CONSTRAINT uq_ai_commentary_match_seq UNIQUE (match_id, ball_seq)` plus composite `FOREIGN KEY (match_id, ball_seq) REFERENCES balls (match_id, seq)` prevents duplicate or orphaned AI commentary rows.
+- **How Sequence Numbers Stay Unique Across Simulator Loops:**
+  - The `'demo'` match uses a stable text ID (`'demo'`). When the simulator finishes a simulated match cycle and loops, it **never resets `balls.seq` to `1`**; it calls `getLatestBallSeq('demo')` (`COALESCE(MAX(seq), 0)`) and resumes from `maxSeq + 1`. Historical rows remain intact, `seq > lastSeq` replay cursors stay valid for connected clients, and `(match_id, seq)` uniqueness is never violated.
+
+---
+
+## 5. Proposed WebSocket Architecture (Future Modules)
+
+*Status: Proposed (`ws` is installed; no WebSocket server or broadcasting is active yet).*
+
+- **Single-Origin Upgrade Routing:** In production, a reverse proxy routes `/ws` HTTP `Upgrade: websocket` requests directly to Express's underlying `http.Server`. Next.js `rewrites()` are strictly for HTTP `/api/*` in development and cannot upgrade WebSockets.
+- **Connection Lifecycle:**
+  - Server uses `WebSocketServer({ noServer: true })` hooked to `server.on('upgrade', ...)`.
+  - Heartbeat `ping`/`pong` intervals prune dead mobile sockets (30s interval) to prevent file descriptor exhaustion.
+  - Per-connection outbound message queue with slow-consumer backpressure limits (`ws.bufferedAmount` check) drops or disconnects stalled clients before memory balloons.
+
+---
+
+## 6. Sequence-Based Replay Strategy (Proposed)
+
+Mobile clients frequently switch between Wi-Fi and cellular networks during live matches.
+
+1. Every simulated delivery receives a strictly monotonic `seq` integer per match (`1, 2, 3, ...`), persisted in `balls` with `UNIQUE (match_id, seq)`.
+2. Recent ball events are kept in a bounded Redis Stream / Sorted Set (e.g., last 300 balls) with PostgreSQL (`findBallsAfterSeq`) as durable fallback.
+3. On reconnect, the client connects with `?matchId=<id>&lastSeq=<n>`.
+4. The WebSocket gateway queries events with `seq > lastSeq`, streams missed deltas in order, and then attaches the socket to live broadcasts—preventing duplicate or skipped deliveries.
+
+---
+
+## 7. Redis Pub/Sub Scaling Strategy (Proposed)
+
+1. All WebSocket gateway instances subscribe to match-scoped Redis channels (e.g., `match:<id>:balls`, `match:<id>:chat`, `match:<id>:ai`).
+2. When the simulator emits a ball event, it persists to PostgreSQL and publishes a single JSON message to Redis Pub/Sub.
+3. Every Node.js worker receives the event once and fans it out to its locally connected WebSocket sockets.
+4. For chat and predictions, API instances publish mutations to Redis so fans connected to different backend pods stay synchronized.
+
+---
+
+## 8. Background AI Processing Strategy (Proposed)
+
+Gemini API calls (commentary generation, chat toxicity moderation, grounded Q&A, innings summaries) have 300ms–3s latency and external rate limits. Therefore:
+
+- **Never block the ball-delivery hot path:** The scoreboard update (`runs`, `wickets`, `overs`, `seq`) is broadcast immediately via WebSocket.
+- **Asynchronous Enrichment:** A background worker consumes the ball event, calls Gemini with bounded timeouts and structured JSON output, persists once into `ai_commentary` (enforced by `UNIQUE (match_id, ball_seq)`), and publishes an `ai_commentary` patch referencing `seq`.
+- **Grounded Q&A:** Fan questions are answered using only verified match state and recent ball events retrieved from Redis/PostgreSQL to prevent hallucinations, with per-user rate limiting.
+
+---
+
+## 9. Single Active Simulator Strategy (Proposed)
+
+Running multiple simulator loops across horizontally scaled pods would produce conflicting balls and duplicate `seq` numbers.
+
+- **Leader Election / Distributed Lease:** In Module 04 (Stage 4.5), `BallSimulator` acquires a PostgreSQL session advisory lock (`pg_try_advisory_lock(hashtext('krikbuzz_simulator:' || matchId))`) so only one worker can simulate `'demo'` at a time. Future modules can complement this with a Redis lease (`SET simulator:leader:<matchId> <instanceId> NX PX 10000`) when Redis Pub/Sub is added.
+- **Persistent Worker Requirement:** Serverless runtimes (e.g., Vercel Functions / AWS Lambda) terminate after each request and cannot sustain a continuous 3-second simulator loop. Production requires a persistent Node.js container/VM with `SIMULATOR_AUTO_START=true` and `SIGINT`/`SIGTERM` graceful shutdown.
+
+---
+
+## 10. Horizontal Scaling Approach (Proposed)
+
+- **Stateless API & WebSocket Pods:** Multiple Express + `ws` instances sit behind a Layer-7 load balancer supporting WebSockets (least-connections routing).
+- **Sticky Sessions Not Required for State:** Because match state lives in PostgreSQL and Redis (not pod memory), clients can reconnect to any healthy pod and recover missed events via `lastSeq`.
+- **Read-Heavy Offloading:** Leaderboard snapshots and match metadata are cached in Redis with short TTLs so `100,000` fans don't hammer PostgreSQL on reconnect storms.
+
+---
+
+## 11. Potential Bottlenecks at 100,000 Concurrent Fans
+
+*Architectural analysis of failure modes that must be addressed before high-scale deployment:*
+
+1. **Event Loop Saturation During Broadcasts:** Serializing `JSON.stringify` 100,000 times per ball inside Node.js wastes CPU. *Mitigation:* Serialize each payload **once** per pod before iterating sockets, or offload fan-out across clustered workers.
+2. **Thundering Herd on Reconnects:** After a brief network drop or wicket spike, tens of thousands of clients reconnecting simultaneously can overwhelm TLS termination, JWT verification, and DB lookups. *Mitigation:* Jittered exponential backoff on clients, Redis-cached replay windows, and connection rate-limiting at the edge.
+3. **Slow-Consumer Memory Bloat:** Mobile clients on poor 3G connections accumulate unread WebSocket buffers in Node.js heap. *Mitigation:* Monitor `socket.bufferedAmount` and disconnect/resync slow sockets cleanly.
+4. **Database Connection Exhaustion:** Direct PostgreSQL queries per prediction or Q&A request exhaust connection pools. *Mitigation:* PgBouncer / Supabase transaction pooling, batched prediction scoring at over boundaries, and Redis read caching.
+5. **Chat & AI Cost Explosion:** Unbounded fan chat floods all sockets and burns Gemini quota. *Mitigation:* Per-user token-bucket rate limits, batch/rule-based pre-filtering before AI moderation, and channel sharding or slow-mode during wickets.
+
+---
+
+## 12. Engineering Trade-Offs
+
+| Decision | Chosen Approach | Alternative Considered | Rationale |
+| --- | --- | --- | --- |
+| Monorepo Tooling | `npm` workspaces + single root lockfile | Turborepo / pnpm / separate repos | Zero extra build daemon overhead; native Node/npm tooling easy to explain and maintain solo |
+| Database Driver | `pg` (`node-postgres`) Pool via `DATABASE_URL` | PostgREST-only `@supabase/supabase-js` | Supports SQL migrations, explicit `BEGIN`/`COMMIT` transactions for atomic ball+innings writes, and `GROUP BY` leaderboard queries against Supabase PostgreSQL |
+| WebSocket Library | Native `ws` on Node `http.Server` | Socket.IO | Lower protocol overhead, transparent HTTP `Upgrade` lifecycle, exact control over `seq` replay and backpressure |
+| API Proxy in Dev | Next.js `rewrites()` for `/api/*` | Direct cross-origin `localhost:4000` calls from browser | Avoids CORS preflight noise in dev and mirrors single-origin production routing while keeping reverse proxy requirements explicit for `/ws` |
+| Env Validation | Zod 4 schema in `server/src/config/env.ts` | Requiring all credentials at health-check boot | Validates URL formats immediately while allowing `/api/health` and unit tests to run before Supabase credentials are added |
+
+---
+
+## 13. Future Load Testing Strategy (Proposed)
+
+*Note: No load tests have been executed yet (`tests/load/` is reserved for future modules).*
+
+Once the WebSocket gateway and simulator are implemented:
+- Use **k6** or **Artillery** scripts in `tests/load/` to simulate staged concurrency (`1k -> 10k -> 50k` WebSocket connections) from distributed runners.
+- Measure:
+  - p95 / p99 ball-to-client broadcast latency.
+  - Missed-event replay accuracy during forced socket drops.
+  - Node.js heap usage, GC pause times, and event-loop lag (`monitorEventLoopDelay`).
+  - Redis Pub/Sub throughput and PostgreSQL connection pool saturation.

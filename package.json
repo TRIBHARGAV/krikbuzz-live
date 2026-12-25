@@ -1,0 +1,31 @@
+{
+  "name": "krikbuzz-live",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Krikbuzz Live - Mobile-first real-time cricket match centre monorepo",
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently --names \"WEB,SERVER\" --prefix-colors \"cyan,green\" \"npm run dev:web\" \"npm run dev:server\"",
+    "dev:web": "npm run dev --workspace=@krikbuzz/web",
+    "dev:server": "npm run dev --workspace=@krikbuzz/server",
+    "build": "npm run build --workspace=@krikbuzz/shared && npm run build --workspace=@krikbuzz/server && npm run build --workspace=@krikbuzz/web",
+    "lint": "npm run lint --workspace=@krikbuzz/shared && npm run lint --workspace=@krikbuzz/server && npm run lint --workspace=@krikbuzz/web",
+    "typecheck": "npm run build --workspace=@krikbuzz/shared && npm run typecheck --workspace=@krikbuzz/shared && npm run typecheck --workspace=@krikbuzz/server && npm run typecheck --workspace=@krikbuzz/web",
+    "test": "npm run test --workspace=@krikbuzz/server",
+    "db:migrate": "npm run db:migrate --workspace=@krikbuzz/server",
+    "db:seed": "npm run db:seed --workspace=@krikbuzz/server",
+    "auth:create-admin": "npm run auth:create-admin --workspace=@krikbuzz/server",
+    "start": "concurrently --names \"WEB,SERVER\" --prefix-colors \"cyan,green\" \"npm run start --workspace=@krikbuzz/web\" \"npm run start --workspace=@krikbuzz/server\""
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "typescript": "^5.9.3"
+  }
+}
