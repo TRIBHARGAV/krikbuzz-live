@@ -9,6 +9,7 @@ import type {
 } from '@krikbuzz/shared';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { z } from 'zod';
+import { allowedOrigins as defaultAllowedOrigins } from '../config/env';
 import { logger } from '../config/logger';
 import { buildBallDeliveryMessage } from '../services/deliveryReplay.service';
 import type { PersistDeliveryResult } from '../services/deliveryPersistence.service';
@@ -53,6 +54,7 @@ export interface WebSocketHubOptions {
   path?: string;
   heartbeatIntervalMs?: number;
   maxBufferedAmountBytes?: number;
+  allowedOrigins?: readonly string[];
   replayFetcher?: ReplayFetcher;
 }
 
@@ -60,6 +62,7 @@ export class WebSocketHub {
   private readonly path: string;
   private readonly heartbeatIntervalMs: number;
   private readonly maxBufferedAmountBytes: number;
+  private readonly allowedOrigins: readonly string[];
   private replayFetcher?: ReplayFetcher;
   private readonly wss: WebSocketServer;
   private readonly rooms = new Map<string, Set<WebSocket>>();
@@ -81,6 +84,7 @@ export class WebSocketHub {
       options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.maxBufferedAmountBytes =
       options.maxBufferedAmountBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
+    this.allowedOrigins = options.allowedOrigins ?? defaultAllowedOrigins;
     this.replayFetcher = options.replayFetcher;
 
     this.wss = new WebSocketServer({ noServer: true });
@@ -112,6 +116,17 @@ export class WebSocketHub {
         return;
       }
 
+      const originHeader = req.headers.origin;
+      if (!this.isOriginAllowed(originHeader)) {
+        logger.warn(
+          { origin: originHeader, path: requestPath },
+          'Rejected WebSocket upgrade from unauthorized origin',
+        );
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         this.wss.emit('connection', ws, req);
       });
@@ -120,6 +135,15 @@ export class WebSocketHub {
     server.on('upgrade', this.upgradeHandler);
     this.startHeartbeat();
     return this;
+  }
+
+  private isOriginAllowed(origin: string | undefined): boolean {
+    // Non-browser clients (e.g. CLI tools, health checks) may omit Origin.
+    // Browser connections always send Origin and must match allowedOrigins.
+    if (!origin) {
+      return true;
+    }
+    return this.allowedOrigins.includes(origin.trim());
   }
 
   private extractPathname(rawUrl: string | undefined): string {

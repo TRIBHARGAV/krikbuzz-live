@@ -8,10 +8,17 @@ import {
   submitPredictionController,
 } from '../controllers/prediction.controller';
 import { authenticate, requireAdmin, requireFan } from '../middleware/auth';
+import { predictionSubmitRateLimiter } from '../middleware/rateLimit';
 
 const predictionRouter = Router();
 
-predictionRouter.post('/', authenticate, requireFan, submitPredictionController);
+predictionRouter.post(
+  '/',
+  authenticate,
+  requireFan,
+  predictionSubmitRateLimiter,
+  submitPredictionController,
+);
 predictionRouter.get('/me', authenticate, requireFan, getMyPredictionsController);
 predictionRouter.get(
   '/:matchId/over/:inningsNumber/:overNumber',

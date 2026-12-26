@@ -393,4 +393,59 @@ describe('Module 05 Stage 5.1 - WebSocket Hub & Match Rooms', () => {
     expect(harness.hub.getTotalClientCount()).toBe(0);
     expect(harness.hub.getActiveRoomIds()).toEqual([]);
   });
+
+  it('12. enforces WebSocket Origin allowlist while permitting missing Origin for non-browser clients', async () => {
+    const server = http.createServer((_req, res) => {
+      res.statusCode = 200;
+      res.end('ok');
+    });
+    const hub = createWebSocketHub({
+      heartbeatIntervalMs: 0,
+      allowedOrigins: ['http://localhost:3000'],
+    }).attach(server);
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const wsUrl = `ws://127.0.0.1:${port}/ws`;
+
+    // Authorized Origin succeeds
+    const allowedWs = new WebSocket(wsUrl, {
+      headers: { Origin: 'http://localhost:3000' },
+    });
+    await new Promise<void>((resolve, reject) => {
+      allowedWs.once('open', () => resolve());
+      allowedWs.once('error', reject);
+    });
+    allowedWs.close();
+
+    // Missing Origin (non-browser client) succeeds
+    const noOriginWs = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      noOriginWs.once('open', () => resolve());
+      noOriginWs.once('error', reject);
+    });
+    noOriginWs.close();
+
+    // Unauthorized Origin is rejected with 403 before upgrade
+    const rejectedStatus = await new Promise<number>((resolve, reject) => {
+      const badWs = new WebSocket(wsUrl, {
+        headers: { Origin: 'https://evil.example.com' },
+      });
+      badWs.once('unexpected-response', (_req, res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      badWs.once('open', () => {
+        badWs.close();
+        reject(new Error('Unauthorized origin should not open'));
+      });
+      badWs.once('error', () => {
+        // Error follows unexpected-response; ignore if already resolved.
+      });
+    });
+    expect(rejectedStatus).toBe(403);
+
+    await hub.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
 });

@@ -63,6 +63,7 @@ interface NavbarProps {
 
 export function Navbar({ apiStatus }: NavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [activeSection, setActiveSection] = useState<string>('match-centre');
   const { user, isReady, logout } = useAuthSession();
 
   return (
@@ -103,19 +104,32 @@ export function Navbar({ apiStatus }: NavbarProps) {
           </div>
         </a>
 
-        {/* Desktop Navigation */}
-        <nav aria-label="Primary sections" className="hidden items-center gap-1 md:flex">
+        {/* Desktop Navigation (lg+ so 768px tablets use the clean drawer) */}
+        <nav aria-label="Primary sections" className="hidden items-center gap-1 lg:flex">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             if (item.active) {
+              const isCurrent = activeSection === item.id;
               return (
                 <a
                   key={item.id}
                   href={item.href}
-                  aria-current="page"
-                  className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/90 px-3 py-1.5 text-sm font-semibold text-emerald-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+                  aria-current={isCurrent ? 'page' : undefined}
+                  onClick={() => setActiveSection(item.id)}
+                  className={cn(
+                    'inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2',
+                    isCurrent
+                      ? 'border border-emerald-200 bg-emerald-50/90 text-emerald-800'
+                      : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900',
+                  )}
                 >
-                  <Icon className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                  <Icon
+                    className={cn(
+                      'h-4 w-4 shrink-0',
+                      isCurrent ? 'text-emerald-700' : 'text-slate-500',
+                    )}
+                    aria-hidden="true"
+                  />
                   <span>{item.label}</span>
                 </a>
               );
@@ -127,11 +141,11 @@ export function Navbar({ apiStatus }: NavbarProps) {
                 tabIndex={0}
                 aria-disabled="true"
                 title={`${item.label} arrives in a future module`}
-                className="inline-flex cursor-not-allowed items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+                className="inline-flex shrink-0 cursor-not-allowed items-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
               >
-                <Icon className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                <Icon className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
                 <span>{item.label}</span>
-                <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+                <Badge variant="muted" className="shrink-0 px-1.5 py-0 text-[10px]">
                   Soon
                 </Badge>
               </span>
@@ -139,18 +153,23 @@ export function Navbar({ apiStatus }: NavbarProps) {
           })}
         </nav>
 
-        {/* Status Indicator + Auth Controls + Mobile Menu Toggle */}
+        {/* Status Indicator + Auth Controls + Mobile/Tablet Menu Toggle */}
         <div className="flex shrink-0 items-center gap-2">
           <ConnectionStatusBadge status={apiStatus} />
           {isReady ? (
             user ? (
-              <div className="hidden items-center gap-2 sm:flex">
-                <Badge variant={user.role === 'admin' ? 'emerald' : 'muted'}>
+              <div className="hidden items-center gap-2 lg:flex">
+                <Badge
+                  variant={user.role === 'admin' ? 'emerald' : 'muted'}
+                  className="max-w-[160px] truncate"
+                  title={`${user.name} (${user.role})`}
+                >
                   {user.name} ({user.role})
                 </Badge>
                 <Button
                   variant="outline"
                   size="sm"
+                  className="shrink-0 whitespace-nowrap"
                   onClick={logout}
                   aria-label="Sign out"
                 >
@@ -159,16 +178,16 @@ export function Navbar({ apiStatus }: NavbarProps) {
                 </Button>
               </div>
             ) : (
-              <div className="hidden items-center gap-1.5 sm:flex">
+              <div className="hidden items-center gap-1.5 lg:flex">
                 <Link
                   href="/login"
-                  className="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Sign in
                 </Link>
                 <Link
                   href="/signup"
-                  className="inline-flex h-8 items-center rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800"
+                  className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800"
                 >
                   Sign up
                 </Link>
@@ -178,7 +197,7 @@ export function Navbar({ apiStatus }: NavbarProps) {
           <Button
             variant="outline"
             size="icon"
-            className="md:hidden"
+            className="lg:hidden"
             aria-expanded={mobileMenuOpen}
             aria-controls="mobile-primary-nav"
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
@@ -193,32 +212,47 @@ export function Navbar({ apiStatus }: NavbarProps) {
         </div>
       </div>
 
-      {/* Mobile Navigation Drawer */}
+      {/* Mobile & Tablet Navigation Drawer */}
       <nav
         id="mobile-primary-nav"
         aria-label="Mobile sections"
         className={cn(
-          'border-t border-slate-200/80 bg-white px-4 py-3 md:hidden',
+          'border-t border-slate-200/80 bg-white px-4 py-3 lg:hidden',
           mobileMenuOpen ? 'block' : 'hidden',
         )}
       >
         <ul className="space-y-1.5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
+            const isCurrent = activeSection === item.id;
             return (
               <li key={item.id}>
                 {item.active ? (
                   <a
                     href={item.href}
-                    aria-current="page"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                    aria-current={isCurrent ? 'page' : undefined}
+                    onClick={() => {
+                      setActiveSection(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={cn(
+                      'flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600',
+                      isCurrent
+                        ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'text-slate-700 hover:bg-slate-50',
+                    )}
                   >
                     <span className="flex items-center gap-2.5">
-                      <Icon className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                      <Icon
+                        className={cn(
+                          'h-4 w-4',
+                          isCurrent ? 'text-emerald-700' : 'text-slate-500',
+                        )}
+                        aria-hidden="true"
+                      />
                       {item.label}
                     </span>
-                    <Badge variant="emerald">Active</Badge>
+                    {isCurrent ? <Badge variant="emerald">Active</Badge> : null}
                   </a>
                 ) : (
                   <div

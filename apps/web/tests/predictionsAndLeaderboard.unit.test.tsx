@@ -6,7 +6,9 @@ import type {
 } from '@krikbuzz/shared';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AuthProvider } from '@/components/AuthProvider';
 import { LeaderboardCard } from '@/components/LeaderboardCard';
+import { Navbar } from '@/components/Navbar';
 import { OverPredictionsCard } from '@/components/OverPredictionsCard';
 import {
   ApiError,
@@ -331,5 +333,21 @@ describe('Module 06 Stage 6.3 - Frontend Auth, Predictions & Leaderboard', () =>
     expect(activeHtml).toContain('You');
     expect(activeHtml).toContain('Showing 1–2 of 4');
     expect(activeHtml).toContain('Next');
+  });
+
+  it('renders Navbar with lg breakpoint, nowrap links, and single Active badge in mobile drawer', () => {
+    const html = renderToStaticMarkup(
+      <AuthProvider>
+        <Navbar apiStatus="connected" />
+      </AuthProvider>,
+    );
+
+    expect(html).toContain('lg:flex');
+    expect(html).toContain('lg:hidden');
+    expect(html).toContain('whitespace-nowrap');
+
+    // Only Match Centre should have the "Active" badge initially in the mobile drawer
+    const activeBadgeMatches = html.match(/>Active</g) ?? [];
+    expect(activeBadgeMatches).toHaveLength(1);
   });
 });

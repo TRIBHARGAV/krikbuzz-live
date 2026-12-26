@@ -14,6 +14,7 @@ import { createWebSocketHub } from './websocket/wsHub';
  */
 const server = http.createServer(app);
 const wsHub = createWebSocketHub({
+  allowedOrigins,
   replayFetcher: (matchId, lastSeq) => getMatchReplayDeliveries(matchId, lastSeq),
 }).attach(server);
 
