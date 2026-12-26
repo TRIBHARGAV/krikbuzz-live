@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   WsBallDeliveryMessage,
   WsClientMessage,
+  WsChatMessage,
   WsMatchStatusMessage,
   WsPredictionOverScoredMessage,
   WsServerMessage,
@@ -29,6 +30,7 @@ export interface UseMatchSocketOptions {
   onBallDelivery?: (message: WsBallDeliveryMessage) => void;
   onMatchStatus?: (message: WsMatchStatusMessage) => void;
   onPredictionOverScored?: (message: WsPredictionOverScoredMessage) => void;
+  onChatMessage?: (message: WsChatMessage) => void;
   onReconcileNeeded?: (lastSeq: number) => void;
 }
 
@@ -47,6 +49,7 @@ export function useMatchSocket({
   onBallDelivery,
   onMatchStatus,
   onPredictionOverScored,
+  onChatMessage,
   onReconcileNeeded,
 }: UseMatchSocketOptions): UseMatchSocketResult {
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('idle');
@@ -63,6 +66,7 @@ export function useMatchSocket({
   const onBallDeliveryRef = useRef(onBallDelivery);
   const onMatchStatusRef = useRef(onMatchStatus);
   const onPredictionOverScoredRef = useRef(onPredictionOverScored);
+  const onChatMessageRef = useRef(onChatMessage);
   const onReconcileNeededRef = useRef(onReconcileNeeded);
 
   useEffect(() => {
@@ -73,8 +77,15 @@ export function useMatchSocket({
     onBallDeliveryRef.current = onBallDelivery;
     onMatchStatusRef.current = onMatchStatus;
     onPredictionOverScoredRef.current = onPredictionOverScored;
+    onChatMessageRef.current = onChatMessage;
     onReconcileNeededRef.current = onReconcileNeeded;
-  }, [onBallDelivery, onMatchStatus, onPredictionOverScored, onReconcileNeeded]);
+  }, [
+    onBallDelivery,
+    onMatchStatus,
+    onPredictionOverScored,
+    onChatMessage,
+    onReconcileNeeded,
+  ]);
 
   const syncSeq = useCallback((seq: number) => {
     if (seq > lastSeqRef.current) {
@@ -256,6 +267,12 @@ export function useMatchSocket({
           case 'prediction_over_scored':
             if (msg.matchId === matchId) {
               onPredictionOverScoredRef.current?.(msg);
+            }
+            break;
+
+          case 'chat_message':
+            if (msg.matchId === matchId) {
+              onChatMessageRef.current?.(msg);
             }
             break;
 

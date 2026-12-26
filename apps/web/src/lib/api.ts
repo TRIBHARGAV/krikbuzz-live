@@ -1,5 +1,8 @@
 import type {
   AuthResponse,
+  ChatMessagesPageResponse,
+  CreateChatMessageRequest,
+  CreateChatMessageResponse,
   HealthResponse,
   LoginRequest,
   MatchBallsResponse,
@@ -219,5 +222,41 @@ export async function fetchMatchLeaderboard(
   return requestJson<MatchLeaderboardResponse>(
     `/api/predictions/${encodeURIComponent(matchId)}/leaderboard${qs ? `?${qs}` : ''}`,
     { signal },
+  );
+}
+
+export async function fetchMatchChatMessages(
+  matchId: string,
+  options: { limit?: number; before?: string } = {},
+  signal?: AbortSignal,
+): Promise<ChatMessagesPageResponse> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) {
+    params.set('limit', String(options.limit));
+  }
+  if (options.before) {
+    params.set('before', options.before);
+  }
+  const qs = params.toString();
+  return requestJson<ChatMessagesPageResponse>(
+    `/api/chat/${encodeURIComponent(matchId)}/messages${qs ? `?${qs}` : ''}`,
+    { signal },
+  );
+}
+
+export async function postMatchChatMessageApi(
+  matchId: string,
+  payload: CreateChatMessageRequest,
+  token: string,
+  signal?: AbortSignal,
+): Promise<CreateChatMessageResponse> {
+  return requestJson<CreateChatMessageResponse>(
+    `/api/chat/${encodeURIComponent(matchId)}/messages`,
+    {
+      method: 'POST',
+      body: payload,
+      token,
+      signal,
+    },
   );
 }

@@ -296,3 +296,113 @@ flowchart LR
 13. **Why avoid showing `Active` on every navigable link in the mobile drawer?** Multiple `Active` badges confuse screen readers and users; tracking `activeSection` highlights only the current section.
 14. **Why check `git diff -- apps/web/next-env.d.ts` before committing?** Next.js dev mode can modify `next-env.d.ts` with local `.next/dev` type paths that shouldn't pollute unrelated commits.
 15. **How do you test `429` rate limiting without flaking existing tests?** Keep production/route thresholds reasonable (`20`–`30` requests) and test `createRateLimiter({ maxRequests: 3 })` directly in isolated unit tests.
+
+---
+
+## Part 5: Stage 7.2 — Gemini AI Content Moderation
+
+### 1. What AI Moderation Does & Why It Runs Before Persistence
+- Every fan chat message (`POST /api/chat/:matchId/messages`) is evaluated by `moderateChatMessage` (`apps/server/src/ai/moderation.service.ts`) **after** authentication, Zod request validation, and per-user rate limiting, and **before** any public `approved` row is saved.
+- Evaluates 7 prohibited categories: `hate_speech`, `harassment`, `threats_violence`, `sexual_content`, `spam`, `personal_info`, and `abusive_language`.
+
+### 2. Prompt-Injection Defense, Structured Output & Fail-Closed Design
+- **Untrusted Data Isolation:** The moderation policy lives in Gemini's `systemInstruction`, while user text is wrapped in `<UNTRUSTED_USER_MESSAGE>...</UNTRUSTED_USER_MESSAGE>` with closing tags neutralized (`[TAG]`).
+- **Strict Zod Validation (`moderationResultSchema`):** Raw model JSON is parsed and validated for `{ isAllowed, category, reason, confidence }` (`0 <= confidence <= 1`, non-null category when rejected, `null` category when approved).
+- **Fail-Closed Guarantee:** Missing `GEMINI_API_KEY`, request timeouts (`GEMINI_MODERATION_TIMEOUT_MS`, default `5000ms`), HTTP `429`/quota errors, malformed JSON, or schema mismatches throw HTTP `503 MODERATION_UNAVAILABLE` — moderation is **never** bypassed.
+- **Safe Rejection (`422`):** Disallowed messages are audited internally with `moderation_status = 'blocked'`, `moderation_category`, and `moderation_reason` (never exposed publicly by `findApprovedChatMessagesByMatch`) and return HTTP `422 CHAT_MESSAGE_REJECTED`.
+- **Limitations:** LLM classification has external API latency/quota dependencies and can occasionally produce false positives/negatives on nuanced slang; deterministic rate limiting and strict length bounds complement it.
+
+---
+
+## Part 6: Stage 7.3 — Real-Time WebSocket Fan Chat
+
+### WebSocket Chat Lifecycle (Sequence Diagram)
+
+```mermaid
+sequenceDiagram
+  participant FanA as Fan A Browser
+  participant API as Express POST /api/chat/:matchId/messages
+  participant Gemini as Gemini Moderation Service
+  participant DB as Supabase PostgreSQL (chat_messages)
+  participant Hub as WebSocketHub (/ws)
+  participant FanB as Fan B Browser (Subscribed to Match)
+
+  FanA->>API: POST /api/chat/demo/messages (Bearer JWT + text)
+  API->>Gemini: moderateChatMessage(text)
+  alt Rejected or Outage
+    Gemini-->>API: isAllowed=false (422) / Error (503)
+    API-->>FanA: HTTP 422 or 503 (No WebSocket broadcast)
+  else Approved
+    Gemini-->>API: isAllowed=true
+    API->>DB: INSERT chat_messages (moderation_status='approved')
+    DB-->>API: Saved ChatMessageRecord
+    API->>Hub: setOnChatMessageListener -> broadcastChatMessage(saved)
+    Hub-->>FanA: ws chat_message (matchId room only)
+    Hub-->>FanB: ws chat_message (matchId room only)
+    API-->>FanA: HTTP 201 { message }
+  end
+```
+
+### 15 WebSocket Chat, Room Isolation & Scalability Interview Questions
+1. **Why broadcast `chat_message` only *after* PostgreSQL persistence?** If the DB write fails, clients would otherwise display phantom messages that vanish on page reload.
+2. **What happens if `wsHub.broadcastChatMessage` throws an error?** `chat.service.ts` catches and logs it non-fatally so an already-committed message is never rolled back or lost.
+3. **Why strip `moderationStatus`, `moderationCategory`, and `moderationReason` from `WsChatMessage`?** Internal moderation signals are audit-only and should never leak to public fans.
+4. **How does `wsHub` prevent Match A fans from seeing Match B chat?** `rooms: Map<string, Set<WebSocket>>` keys subscribers by `matchId`; `broadcastToMatch(record.matchId, ...)` sends only to that room's `Set`.
+5. **Why does `broadcastChatMessage` re-check `record.moderationStatus === 'approved'`?** Defense in depth: even if a future caller passes a `pending` or `blocked` record, the hub refuses to emit it.
+6. **How are duplicate messages prevented when HTTP history and WebSocket events overlap on reconnect?** `mergeChatMessages` in `matchState.ts` keys messages in a `Map` by `message.id` and sorts chronologically by `(createdAt, id)`.
+7. **Why use keyset cursor pagination `(created_at, id) < ($2, $3)` instead of `OFFSET` for chat?** `OFFSET` shifts or duplicates rows as new chat messages arrive in real time; keyset cursors remain stable.
+8. **How does `WebSocketHub` handle malformed JSON from a chat client?** `handleRawMessage` catches `JSON.parse` errors and returns `{ type: 'error', code: 'INVALID_JSON' }` without crashing the server.
+9. **What happens when a chat client disconnects abruptly?** `ws.on('close')` and `ws.on('error')` call `removeClient(ws)`, removing the socket from every subscribed room `Set`.
+10. **Why use HTTP `POST` for sending chat + WebSocket for broadcasting?** HTTP `POST` cleanly integrates Express auth, Zod validation, `429` rate limiting, and `422`/`503` moderation status codes, while WebSocket fans out approved messages to thousands of readers.
+11. **What race condition occurs during reconnect between fetching chat history and receiving live `chat_message`?** A message committed during the HTTP `GET /messages` flight can arrive over both REST and WS; `mergeChatMessages` deduplicating by `id` makes the overlap idempotent.
+12. **How does `wsHub` prevent slow chat readers from exhausting server memory?** `sendSerialized` checks `ws.bufferedAmount > maxBufferedAmountBytes` (`1 MiB`) and terminates stalled sockets.
+13. **Why is `chatSubmitRateLimiter` keyed by `user:${req.user.id}`?** Prevents one noisy fan from flooding Gemini moderation and DB writes without penalizing other fans on the same IP.
+14. **How does `useMatchSocket` handle `chat_message` events without stale state?** Stores `onChatMessage` in a ref (`onChatMessageRef`) synced via `useEffect`, avoiding socket reconnects when UI callbacks change.
+15. **What is the scaling limit of in-memory `rooms` for WebSocket chat?** Single-instance only; horizontal scaling across multiple pods requires Redis Pub/Sub (`match:<id>:chat`) in Module 10+.
+
+---
+
+## Part 7: Stage 7.4 — Frontend Fan Chat Architecture & Interview Prep
+
+### Frontend Chat Data & Scroll Flow
+
+```mermaid
+sequenceDiagram
+  participant User as Fan Browser (FanChatCard)
+  participant Shell as MatchCentreShell
+  participant REST as GET/POST /api/chat/:matchId/messages
+  participant WS as useMatchSocket (/ws)
+
+  Shell->>REST: GET /api/chat/demo/messages?limit=30
+  REST-->>Shell: { messages, pagination: { nextCursor, hasMore } }
+  User->>Shell: Click "Load Older Messages"
+  Note over User: Save prevScrollHeight before prepend
+  Shell->>REST: GET /api/chat/demo/messages?limit=30&before=nextCursor
+  REST-->>Shell: Older approved messages -> mergeChatMessages
+  Note over User: useLayoutEffect adjusts scrollTop += newHeight - prevHeight
+  User->>Shell: Enter -> postMatchChatMessageApi(text, JWT)
+  REST-->>Shell: 201 { message } (or 422/429/503 safe feedback)
+  WS-->>Shell: chat_message -> mergeChatMessages (deduplicated by id)
+```
+
+### 20 Frontend Chat, WebSocket & AI Moderation Interview Questions
+1. **Why must `FanChatCard` never optimistically broadcast unapproved messages?** Unapproved messages have not passed Gemini AI moderation; showing them before `201` could display harmful content and violate fail-closed moderation.
+2. **How does `FanChatCard` distinguish the logged-in user's messages from others?** Compares `msg.userId === currentUser.id` to apply emerald styling and a `You` badge, while `msg.userRole === 'admin'` shows an `Admin` badge.
+3. **How does `Enter` vs `Shift+Enter` work in the chat `<textarea>`?** `onKeyDown` calls `event.preventDefault()` and triggers `handleAttemptSend()` only when `event.key === 'Enter' && !event.shiftKey`.
+4. **How is the 500-character limit enforced on both frontend and backend?** `maxLength={500}` + live `${rawLength}/500` counter + disabled send check on frontend, Zod `.max(500)` in `chat.validator.ts`, and `CHECK (char_length(text) <= 500)` in PostgreSQL.
+5. **How does `FanChatCard` preserve scroll position when loading older messages?** Saves `listRef.current.scrollHeight` before calling `onLoadOlder()`, then `useLayoutEffect` adds `el.scrollHeight - prevScrollHeight` to `el.scrollTop` immediately after DOM update.
+6. **Why use `useLayoutEffect` instead of `useEffect` for scroll adjustment?** `useLayoutEffect` runs synchronously before browser paint, preventing visible jump/flicker when older messages prepend.
+7. **How does auto-scroll avoid interrupting users reading older messages?** `handleScroll` tracks whether `scrollHeight - scrollTop - clientHeight <= 48`; auto-scroll only triggers when near bottom, otherwise showing `"Jump to latest messages"`.
+8. **What happens if a message arrives via both `POST` `201` response and `chat_message` WebSocket event?** `mergeChatMessages` deduplicates by `message.id` in a `Map`, so the message renders once.
+9. **How does `MatchCentreShell` recover missed chat messages after a WebSocket disconnect?** `reconcileWithRest` fetches `GET /api/chat/:matchId/messages?limit=30` and merges via `mergeChatMessages` alongside scorecard/balls/leaderboard reconciliation.
+10. **What does the frontend display on HTTP `422`?** A safe, non-technical message (`"Your message was not posted because it does not meet community guidelines."`) without exposing prompts or raw AI reasoning.
+11. **What does the frontend display on HTTP `429`?** `"You are sending messages too fast. Please wait a moment and try again."`
+12. **What does the frontend display on HTTP `503`?** `"AI moderation is temporarily unavailable. Please try again later."`
+13. **What happens if `POST /api/chat/:matchId/messages` returns HTTP `401`?** `MatchCentreShell` calls `handleUnauthorized()` to clear the expired JWT session and prompt re-login.
+14. **Can guest users read Fan Chat?** Yes; `GET /api/chat/:matchId/messages` is public, while the composer is hidden and replaced with Sign in / Sign up CTAs when `currentUser === null`.
+15. **Why does `MatchCentreShell` avoid calling `setState` synchronously inside `useEffect`?** React 19 + Next 16 ESLint (`react-hooks/set-state-in-effect`) flags synchronous `setState` in effect bodies; `chatLoading` is derived from `!chatLoaded && !chatError`.
+16. **How is XSS prevented when rendering user chat messages?** React JSX escapes `{msg.text}` and `{msg.userName}` automatically (`whitespace-pre-wrap break-words` without `dangerouslySetInnerHTML`).
+17. **Why disable the Send button while `isSubmitting` is true?** Prevents accidental double-clicks from triggering duplicate Gemini moderation calls or hitting rate limits.
+18. **Why pass `before: chatNextCursor` instead of page numbers for older chat?** Keyset cursor pagination `(created_at, id)` avoids shifting/duplicate messages as new live messages arrive.
+19. **What happens if a WebSocket `chat_message` arrives for a different match?** `useMatchSocket` checks `if (msg.matchId === matchId)` before invoking `onChatMessage`.
+20. **How does `FanChatCard` stay accessible on mobile and desktop?** Semantic `<section aria-labelledby>`, `<label className="sr-only">` on the textarea, `<time dateTime>`, `role="alert"` on errors, and responsive padding/max-height.

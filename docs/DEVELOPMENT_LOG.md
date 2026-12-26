@@ -206,3 +206,52 @@
   - Live refresh of My Predictions and Leaderboard upon `prediction_over_scored` WebSocket events and REST reconciliation on reconnect.
 - **Remaining Work & Next Stage:**
   - **Next Stage:** Module 06 Stage 6.4 (or Module 07 — Fan Chat & AI Moderation).
+
+---
+
+## 2026-12-26 — Module 07, Stages 7.1–7.3: Chat Backend, Gemini Moderation & Real-Time WebSocket Chat
+
+- **Objective:** Implement moderated fan chat persistence, fail-closed Gemini AI content moderation, and post-persistence `chat_message` WebSocket broadcasting with room isolation and history reconciliation.
+- **Files Created:**
+  - `database/migrations/004_chat_moderation_indexes.sql`
+  - `apps/server/src/ai/moderation.service.ts`
+  - `apps/server/src/validators/chat.validator.ts`
+  - `apps/server/src/services/chat.service.ts`
+  - `apps/server/src/controllers/chat.controller.ts`
+  - `apps/server/src/routes/chat.routes.ts`
+  - `apps/server/tests/chat.unit.test.ts`
+  - `apps/server/tests/chat.integration.test.ts`
+  - `apps/server/tests/moderation.unit.test.ts`
+  - `apps/server/tests/wsChat.unit.test.ts`
+  - `apps/server/tests/wsChat.integration.test.ts`
+- **Files Modified:**
+  - `.env.example`, `apps/server/src/config/env.ts`
+  - `packages/shared/src/index.ts`
+  - `apps/server/src/repositories/chat.repository.ts`
+  - `apps/server/src/middleware/rateLimit.ts`
+  - `apps/server/src/routes/index.ts`
+  - `apps/server/src/websocket/wsHub.ts`
+  - `apps/server/src/server.ts`
+  - `apps/web/src/hooks/useMatchSocket.ts`
+  - `apps/web/src/lib/api.ts`
+  - `apps/web/src/lib/matchState.ts`
+  - `apps/web/tests/matchCentre.unit.test.tsx`
+  - `ARCHITECTURE.md`, `docs/PROJECT_GUIDE_AND_INTERVIEW_PREP.md`, `docs/DEVELOPMENT_LOG.md`
+- **Remaining Work & Next Stage:**
+  - **Stage 7.4:** Frontend Fan Chat UI integrated into Match Centre.
+
+---
+
+## 2026-12-26 — Module 07, Stage 7.4: Frontend Fan Chat Interface
+
+- **Objective:** Implement `FanChatCard.tsx` integrated into `MatchCentreShell.tsx` with cursor-paginated history (`Load Older Messages` + scroll preservation), `chat_message` WebSocket live updates, reconnect REST reconciliation, and safe `422`/`429`/`503` moderation feedback.
+- **Files Created:**
+  - `apps/web/src/components/FanChatCard.tsx`
+  - `apps/web/tests/fanChat.unit.test.tsx`
+- **Files Modified:**
+  - `apps/web/src/lib/api.ts`
+  - `apps/web/src/components/Navbar.tsx`
+  - `apps/web/src/components/MatchCentreShell.tsx`
+  - `ARCHITECTURE.md`, `README.md`, `docs/PROJECT_GUIDE_AND_INTERVIEW_PREP.md`, `docs/DEVELOPMENT_LOG.md`
+- **Remaining Work & Next Module:**
+  - **Module 08:** AI-generated ball commentary and AI innings summaries.

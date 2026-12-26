@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import type {
+  ChatMessageRecord,
   ScoreOverResponse,
   WsBallDeliveryMessage,
   WsClientMessage,
@@ -551,6 +552,41 @@ export class WebSocketHub {
           err: err instanceof Error ? err.message : String(err),
         },
         'Failed to broadcast prediction_over_scored event',
+      );
+      return 0;
+    }
+  }
+
+  /**
+   * Broadcasts a newly persisted, approved chat message to subscribers of `matchId`.
+   * Never broadcasts non-approved messages or internal moderation metadata.
+   */
+  public broadcastChatMessage(record: ChatMessageRecord): number {
+    if (record.moderationStatus !== 'approved') {
+      return 0;
+    }
+
+    try {
+      return this.broadcastToMatch(record.matchId, {
+        type: 'chat_message',
+        matchId: record.matchId,
+        message: {
+          id: record.id,
+          matchId: record.matchId,
+          userId: record.userId,
+          userName: record.userName ?? 'Fan',
+          userRole: record.userRole ?? 'fan',
+          text: record.text,
+          createdAt: record.createdAt,
+        },
+      });
+    } catch (err) {
+      logger.warn(
+        {
+          matchId: record.matchId,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        'Failed to broadcast chat_message event',
       );
       return 0;
     }

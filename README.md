@@ -2,8 +2,8 @@
 
 **Krikbuzz Live** is a mobile-first, real-time cricket match centre engineered to deliver low-latency ball-by-ball updates, live fan engagement, and AI-assisted match insights for large concurrent audiences.
 
-> **Current Stage:** **Module 06, Stage 6.3 — Frontend Prediction & Leaderboard Implementation** (Complete alongside Modules 01–05 and Stages 6.1–6.2).
-> Stage 6.4+ (Module 06 end-to-end verification, fan chat, Redis Pub/Sub, and Gemini AI pipelines) are deferred to upcoming stages/modules.
+> **Current Stage:** **Module 07, Stage 7.4 — Real-Time Fan Chat & AI Moderation** (Complete alongside Modules 01–06).
+> AI commentary, Grounded AI Q&A, Redis Pub/Sub, PWA offline scorecard, voice Q&A, and push notifications are deferred to Modules 08+.
 
 ---
 
@@ -427,8 +427,8 @@ npm run auth:create-admin
 - [x] 5. Sequence-based missed-ball recovery
 - [x] 6. Over-by-over predictions (Backend API, locking, idempotent scoring, and frontend prediction + My Predictions UI complete)
 - [x] 7. Live leaderboard (Backend ranked/paginated API, `prediction_over_scored` WS event, and frontend paginated leaderboard UI complete)
-- [ ] 8. Real-time fan chat
-- [ ] 9. AI chat moderation
+- [x] 8. Real-time fan chat (Cursor-paginated REST history, `chat_message` WS broadcast, and `FanChatCard` UI complete)
+- [x] 9. AI chat moderation (Fail-closed Gemini moderation returning `422` on rejection and `503` on outage complete)
 - [ ] 10. AI-generated ball commentary
 - [ ] 11. Grounded AI match question answering
 - [ ] 12. Redis Pub/Sub for horizontal scaling

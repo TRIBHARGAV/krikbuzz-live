@@ -1,8 +1,10 @@
 import type {
   BallRecord,
+  ChatMessageRecord,
   InningsScoreboardItem,
   MatchScorecardResponse,
   WsBallDeliveryMessage,
+  WsChatMessagePayload,
   WsMatchStatusMessage,
 } from '@krikbuzz/shared';
 
@@ -199,4 +201,45 @@ export function getOverPredictionWindow(
     isMatchClosed,
     upcomingOvers,
   };
+}
+
+/**
+ * Reconciles REST chat history and live WebSocket `chat_message` payloads,
+ * deduplicating by message ID and maintaining strict chronological order.
+ */
+export function mergeChatMessages(
+  existing: readonly ChatMessageRecord[],
+  incoming: readonly (ChatMessageRecord | WsChatMessagePayload)[],
+  maxMessages = 200,
+): ChatMessageRecord[] {
+  const byId = new Map<string, ChatMessageRecord>();
+
+  for (const msg of existing) {
+    byId.set(msg.id, msg);
+  }
+
+  for (const item of incoming) {
+    const normalized: ChatMessageRecord =
+      'moderationStatus' in item
+        ? item
+        : {
+            ...item,
+            moderationStatus: 'approved',
+          };
+    byId.set(normalized.id, normalized);
+  }
+
+  const sorted = Array.from(byId.values()).sort((a, b) => {
+    const timeDiff =
+      new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    if (timeDiff !== 0) {
+      return timeDiff;
+    }
+    return a.id.localeCompare(b.id);
+  });
+
+  if (sorted.length <= maxMessages) {
+    return sorted;
+  }
+  return sorted.slice(sorted.length - maxMessages);
 }

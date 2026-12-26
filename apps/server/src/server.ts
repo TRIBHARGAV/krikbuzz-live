@@ -3,6 +3,7 @@ import { app } from './app';
 import { allowedOrigins, env } from './config/env';
 import { logger } from './config/logger';
 import { closeDbPool, isDatabaseConfigured } from './db/client';
+import { setOnChatMessageListener } from './services/chat.service';
 import { getMatchReplayDeliveries } from './services/deliveryReplay.service';
 import { setOnOverScoredListener } from './services/prediction.service';
 import { demoBallSimulator } from './simulator/ballSimulator';
@@ -26,6 +27,11 @@ demoBallSimulator.setOnDelivery((result) => {
 // Broadcast prediction scoring & leaderboard updates only after scoring commits.
 setOnOverScoredListener((result) => {
   wsHub.broadcastPredictionOverScored(result);
+});
+
+// Broadcast approved chat messages only after PostgreSQL persistence succeeds.
+setOnChatMessageListener((message) => {
+  wsHub.broadcastChatMessage(message);
 });
 
 let isShuttingDown = false;

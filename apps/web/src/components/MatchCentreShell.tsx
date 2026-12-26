@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type {
+  ChatMessageRecord,
   MatchLeaderboardResponse,
   MatchPlayersResponse,
   MatchPredictionStatsResponse,
@@ -9,11 +10,16 @@ import type {
   PredictionBucket,
   PredictionRecord,
   WsBallDeliveryMessage,
+  WsChatMessage,
   WsMatchStatusMessage,
   WsPredictionOverScoredMessage,
 } from '@krikbuzz/shared';
 import { useAuthSession } from '@/components/AuthProvider';
 import { ConnectionErrorState } from '@/components/ConnectionErrorState';
+import {
+  FanChatCard,
+  formatChatSubmissionError,
+} from '@/components/FanChatCard';
 import { LeaderboardCard } from '@/components/LeaderboardCard';
 import { LiveScoreboardCard } from '@/components/LiveScoreboardCard';
 import { MatchEmptyState } from '@/components/MatchEmptyState';
@@ -26,22 +32,26 @@ import { useMatchSocket } from '@/hooks/useMatchSocket';
 import {
   ApiError,
   fetchMatchBallsSince,
+  fetchMatchChatMessages,
   fetchMatches,
   fetchMatchLeaderboard,
   fetchMatchPlayers,
   fetchMatchPredictionStats,
   fetchMatchScorecard,
   fetchMyPredictions,
+  postMatchChatMessageApi,
   submitPredictionApi,
 } from '@/lib/api';
 import {
   applyBallDeliveryToScorecard,
   applyMatchStatusToScorecard,
   getOverPredictionWindow,
+  mergeChatMessages,
   mergeMissedBallsIntoScorecard,
 } from '@/lib/matchState';
 
 const LEADERBOARD_PAGE_SIZE = 10;
+const CHAT_PAGE_SIZE = 30;
 
 export function MatchCentreShell() {
   const { status, errorMessage, lastCheckedAt, isRetrying, retry } =
@@ -84,6 +94,16 @@ export function MatchCentreShell() {
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
   const [lastScoredEvent, setLastScoredEvent] =
     useState<WsPredictionOverScoredMessage | null>(null);
+
+  // Fan Chat state
+  const [chatMessages, setChatMessages] = useState<ChatMessageRecord[]>([]);
+  const [chatNextCursor, setChatNextCursor] = useState<string | null>(null);
+  const [chatHasMore, setChatHasMore] = useState(false);
+  const [chatLoaded, setChatLoaded] = useState(false);
+  const [chatLoadingOlder, setChatLoadingOlder] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [isSendingChat, setIsSendingChat] = useState(false);
+  const [chatSubmitError, setChatSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (status !== 'connected') {
@@ -350,6 +370,48 @@ export function MatchCentreShell() {
     };
   }, [status, selectedMatchId, effectiveInnings, effectiveOver]);
 
+  // Load initial Fan Chat history when match becomes active
+  useEffect(() => {
+    if (status !== 'connected' || !selectedMatchId) {
+      return;
+    }
+    const matchId = selectedMatchId;
+    const controller = new AbortController();
+
+    async function fetchInitialChatEffect(): Promise<void> {
+      try {
+        const res = await fetchMatchChatMessages(
+          matchId,
+          { limit: CHAT_PAGE_SIZE },
+          controller.signal,
+        );
+        if (controller.signal.aborted) {
+          return;
+        }
+        setChatMessages((prev) => mergeChatMessages(prev, res.messages));
+        setChatNextCursor(res.pagination.nextCursor);
+        setChatHasMore(res.pagination.hasMore);
+        setChatError(null);
+        setChatLoaded(true);
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setChatError(
+          err instanceof Error ? err.message : 'Unable to load fan chat',
+        );
+        setChatLoaded(true);
+      }
+    }
+
+    void fetchInitialChatEffect();
+    return () => {
+      controller.abort();
+    };
+  }, [status, selectedMatchId]);
+
+  const chatLoading = status === 'connected' && Boolean(selectedMatchId) && !chatLoaded && !chatError;
+
   const matchLoading = status === 'connected' && !matchLoaded && !matchLoadError;
 
   const retryLoadMatchData = useCallback(() => {
@@ -365,14 +427,16 @@ export function MatchCentreShell() {
       }
       setIsRefreshingMatch(true);
       try {
-        const [card, missed, players] = await Promise.all([
+        const [card, missed, players, latestChat] = await Promise.all([
           fetchMatchScorecard(selectedMatchId),
           fetchMatchBallsSince(selectedMatchId, sinceSeq),
           fetchMatchPlayers(selectedMatchId),
+          fetchMatchChatMessages(selectedMatchId, { limit: CHAT_PAGE_SIZE }),
         ]);
         const merged = mergeMissedBallsIntoScorecard(card, missed.balls);
         setScorecard(merged);
         setPlayersData(players);
+        setChatMessages((prev) => mergeChatMessages(prev, latestChat.messages));
 
         await loadLeaderboard(selectedMatchId, leaderboardOffset);
         if (token) {
@@ -409,6 +473,10 @@ export function MatchCentreShell() {
     [selectedMatchId, leaderboardOffset, token, loadLeaderboard, loadMyPredictions],
   );
 
+  const handleChatMessage = useCallback((msg: WsChatMessage) => {
+    setChatMessages((prev) => mergeChatMessages(prev, [msg.message]));
+  }, []);
+
   const { wsStatus, lastSeq, lastError, reconnectAttempt, syncSeq } =
     useMatchSocket({
       matchId: selectedMatchId,
@@ -417,6 +485,7 @@ export function MatchCentreShell() {
       onBallDelivery: handleBallDelivery,
       onMatchStatus: handleMatchStatus,
       onPredictionOverScored: handlePredictionOverScored,
+      onChatMessage: handleChatMessage,
       onReconcileNeeded: (seq) => {
         void reconcileWithRest(seq);
       },
@@ -487,6 +556,76 @@ export function MatchCentreShell() {
       loadLeaderboard,
       leaderboardOffset,
     ],
+  );
+
+  const handleRefreshChat = useCallback(async () => {
+    if (!selectedMatchId) {
+      return;
+    }
+    setChatError(null);
+    try {
+      const res = await fetchMatchChatMessages(selectedMatchId, {
+        limit: CHAT_PAGE_SIZE,
+      });
+      setChatMessages((prev) => mergeChatMessages(prev, res.messages));
+      setChatNextCursor(res.pagination.nextCursor);
+      setChatHasMore(res.pagination.hasMore);
+    } catch (err) {
+      setChatError(
+        err instanceof Error ? err.message : 'Unable to refresh fan chat',
+      );
+    }
+  }, [selectedMatchId]);
+
+  const handleLoadOlderChat = useCallback(async () => {
+    if (!selectedMatchId || !chatNextCursor || chatLoadingOlder) {
+      return;
+    }
+    setChatLoadingOlder(true);
+    try {
+      const res = await fetchMatchChatMessages(selectedMatchId, {
+        limit: CHAT_PAGE_SIZE,
+        before: chatNextCursor,
+      });
+      setChatMessages((prev) => mergeChatMessages(prev, res.messages));
+      setChatNextCursor(res.pagination.nextCursor);
+      setChatHasMore(res.pagination.hasMore);
+    } catch (err) {
+      setChatError(
+        err instanceof Error ? err.message : 'Unable to load older messages',
+      );
+    } finally {
+      setChatLoadingOlder(false);
+    }
+  }, [selectedMatchId, chatNextCursor, chatLoadingOlder]);
+
+  const handleSendChatMessage = useCallback(
+    async (text: string): Promise<boolean> => {
+      if (!selectedMatchId || !token) {
+        return false;
+      }
+      setChatSubmitError(null);
+      setIsSendingChat(true);
+      try {
+        const res = await postMatchChatMessageApi(
+          selectedMatchId,
+          { text },
+          token,
+        );
+        setChatMessages((prev) => mergeChatMessages(prev, [res.message]));
+        return true;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          return false;
+        }
+        setChatSubmitError(formatChatSubmissionError(err));
+        return false;
+      } finally {
+        setIsSendingChat(false);
+      }
+    },
+    [selectedMatchId, token, handleUnauthorized],
   );
 
   return (
@@ -627,6 +766,25 @@ export function MatchCentreShell() {
                     void loadLeaderboard(selectedMatchId, leaderboardOffset);
                   }
                 }}
+              />
+
+              <FanChatCard
+                messages={chatMessages}
+                currentUser={user}
+                wsStatus={wsStatus}
+                reconnectAttempt={reconnectAttempt}
+                loading={chatLoading}
+                loadingOlder={chatLoadingOlder}
+                error={chatError}
+                hasMore={chatHasMore}
+                isSubmitting={isSendingChat}
+                submitError={chatSubmitError}
+                onLoadOlder={handleLoadOlderChat}
+                onRefresh={() => {
+                  void handleRefreshChat();
+                }}
+                onSendMessage={handleSendChatMessage}
+                onClearSubmitError={() => setChatSubmitError(null)}
               />
             </div>
           ) : null}

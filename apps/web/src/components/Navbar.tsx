@@ -52,7 +52,7 @@ const NAV_ITEMS: NavSectionItem[] = [
     id: 'fan-chat',
     label: 'Fan Chat',
     href: '#fan-chat',
-    active: false,
+    active: true,
     icon: MessageSquare,
   },
 ];

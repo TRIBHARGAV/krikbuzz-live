@@ -284,6 +284,33 @@ export interface ChatMessageRecord {
   createdAt: string;
 }
 
+export interface CreateChatMessageRequest {
+  text: string;
+}
+
+export interface CreateChatMessageResponse {
+  message: ChatMessageRecord;
+}
+
+export interface ChatPagination {
+  limit: number;
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+export interface ChatMessagesPageResponse {
+  matchId: string;
+  messages: ChatMessageRecord[];
+  pagination: ChatPagination;
+}
+
+export interface ChatStatsResponse {
+  matchId: string;
+  approvedCount: number;
+  totalCount: number;
+  uniqueParticipants: number;
+}
+
 export interface AiCommentaryRecord {
   id: string;
   matchId: string;
@@ -423,6 +450,22 @@ export interface WsPredictionOverScoredMessage {
   leaderboardUpdated: boolean;
 }
 
+export interface WsChatMessagePayload {
+  id: string;
+  matchId: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  text: string;
+  createdAt: string;
+}
+
+export interface WsChatMessage {
+  type: 'chat_message';
+  matchId: string;
+  message: WsChatMessagePayload;
+}
+
 export interface WsPongMessage {
   type: 'pong';
   serverTime: string;
@@ -443,5 +486,6 @@ export type WsServerMessage =
   | WsReplayCompleteMessage
   | WsMatchStatusMessage
   | WsPredictionOverScoredMessage
+  | WsChatMessage
   | WsPongMessage
   | WsErrorMessage;

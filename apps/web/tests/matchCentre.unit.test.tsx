@@ -1,5 +1,6 @@
 import type {
   BallRecord,
+  ChatMessageRecord,
   MatchPlayersResponse,
   MatchScorecardResponse,
   WsBallDeliveryMessage,
@@ -13,6 +14,7 @@ import { ScoreboardSkeleton } from '@/components/ScoreboardSkeleton';
 import { WsStatusBadge } from '@/components/WsStatusBadge';
 import {
   fetchMatchBallsSince,
+  fetchMatchChatMessages,
   fetchMatchDetail,
   fetchMatches,
   fetchMatchPlayers,
@@ -22,6 +24,7 @@ import {
   applyBallDeliveryToScorecard,
   applyMatchStatusToScorecard,
   calculateReconnectDelayMs,
+  mergeChatMessages,
   mergeMissedBallsIntoScorecard,
   resolveWebSocketUrl,
 } from '@/lib/matchState';
@@ -304,5 +307,62 @@ describe('Module 05 Stage 5.3 - Frontend Match Centre & WebSocket State', () => 
       },
     });
     expect(ignoredDelivery).toBe(base);
+  });
+
+  it('deduplicates and orders chat history and live WebSocket chat_message events chronologically', async () => {
+    const historyMsg: ChatMessageRecord = {
+      id: 'c1',
+      matchId: 'demo',
+      userId: 'u1',
+      userName: 'Fan 1',
+      userRole: 'fan',
+      text: 'First!',
+      moderationStatus: 'approved',
+      createdAt: '2026-12-26T02:00:00.000Z',
+    };
+
+    const merged = mergeChatMessages(
+      [historyMsg],
+      [
+        // Duplicate of c1 from REST/WS overlap
+        {
+          id: 'c1',
+          matchId: 'demo',
+          userId: 'u1',
+          userName: 'Fan 1',
+          userRole: 'fan',
+          text: 'First!',
+          createdAt: '2026-12-26T02:00:00.000Z',
+        },
+        // Newer message
+        {
+          id: 'c2',
+          matchId: 'demo',
+          userId: 'u2',
+          userName: 'Fan 2',
+          userRole: 'fan',
+          text: 'Second!',
+          createdAt: '2026-12-26T02:00:05.000Z',
+        },
+      ],
+    );
+
+    expect(merged.map((m) => m.id)).toEqual(['c1', 'c2']);
+    expect(merged[1]?.moderationStatus).toBe('approved');
+
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        matchId: 'demo',
+        messages: [historyMsg],
+        pagination: { limit: 30, nextCursor: null, hasMore: false },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await fetchMatchChatMessages('demo', { limit: 30 });
+    expect(res.messages).toHaveLength(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      '/api/chat/demo/messages?limit=30',
+    );
   });
 });

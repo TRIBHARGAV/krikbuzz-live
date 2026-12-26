@@ -63,10 +63,10 @@ flowchart TD
 ## 3. Component Responsibilities
 
 ### Frontend Responsibilities (`apps/web`)
-- **Implemented (Modules 01, 05 Stage 5.3 & 06 Stage 6.3):**
-  - Render a mobile-first, accessible Match Centre shell with a lightweight light-mode palette and emerald pitch accents, plus `/login` and `/signup` JWT session flows (`AuthProvider`), over predictions + My Predictions (`#predictions`), and paginated match leaderboard (`#leaderboard`).
-  - Dynamically verify backend health via `/api/health` and load persisted match, prediction, and leaderboard data via `/api/matches/*` and `/api/predictions/*`.
-  - Maintain a single `useMatchSocket` WebSocket connection per active match with `lastSeq` recovery, `prediction_over_scored` live refresh handling, exponential backoff + random jitter, browser `offline`/`online` handling, duplicate-sequence filtering, and REST reconciliation on reconnect.
+- **Implemented (Modules 01, 05 Stage 5.3, 06 Stage 6.3 & 07 Stage 7.4):**
+  - Render a mobile-first, accessible Match Centre shell with a lightweight light-mode palette and emerald pitch accents, plus `/login` and `/signup` JWT session flows (`AuthProvider`), over predictions + My Predictions (`#predictions`), paginated match leaderboard (`#leaderboard`), and live moderated Fan Chat (`#fan-chat`).
+  - Dynamically verify backend health via `/api/health` and load persisted match, prediction, leaderboard, and cursor-paginated chat data via `/api/matches/*`, `/api/predictions/*`, and `/api/chat/*`.
+  - Maintain a single `useMatchSocket` WebSocket connection per active match with `lastSeq` recovery, `prediction_over_scored` and `chat_message` live handling, exponential backoff + random jitter, browser `offline`/`online` handling, duplicate-sequence/ID filtering, and REST reconciliation on reconnect.
   - Explicitly distinguish API connectivity, WebSocket stream status, and match status so users never see fabricated scores.
 - **Proposed (Future Modules):**
   - Maintain a single resilient WebSocket connection per active tab with exponential backoff and `lastSeq` tracking.
@@ -202,6 +202,7 @@ erDiagram
 - **Single Prediction Per User Per Over & Idempotent Scoring (`predictions`):**
   - `CONSTRAINT uq_predictions_user_over UNIQUE (match_id, user_id, innings_number, over_number)` prevents duplicate over predictions even under concurrent client retries.
   - `003_prediction_scoring_status.sql` adds `status` (`'pending' | 'scored'`) and `scored_at`; `submitPrediction` locks the `innings` row with `SELECT ... FOR UPDATE` to enforce over-start locking, and `scoreCompletedOver` computes `10` (exact) / `3` (adjacent) / `0` (non-adjacent) points strictly from persisted `balls` while updating only `status = 'pending'` rows so points are never awarded twice.
+  - **Moderated Fan Chat (`chat_messages`, Module 07 Stages 7.1–7.3):** `004_chat_moderation_indexes.sql` adds `moderation_category`, `moderation_reason`, and a partial cursor index on `(match_id, created_at DESC, id DESC) WHERE moderation_status = 'approved'`. `postMatchChatMessage` runs fail-closed Gemini AI moderation (`503` on outage/timeout, `422` on rejection) before saving `'approved'` rows and broadcasting `chat_message` to the match room via `setOnChatMessageListener`.
   - `GET /api/predictions/:matchId/leaderboard` ranks users in a single SQL query (`ROW_NUMBER()` + `COUNT(*) OVER()`) ordered by `total_points DESC, scored_predictions_count DESC, MIN(created_at) ASC, user_id ASC`, and `setOnOverScoredListener` broadcasts `prediction_over_scored` on `/ws` only after commit when `scoredCount > 0` (single-instance delivery; multi-pod fan-out requires Redis Pub/Sub in a later module).
   - Indexes on `(match_id, innings_number, over_number)` and `(match_id, user_id)` support fast over settlement and leaderboard aggregation (`SUM(points)`).
 - **Single AI Commentary Per Ball (`ai_commentary`):**

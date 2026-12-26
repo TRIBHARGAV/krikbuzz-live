@@ -95,3 +95,11 @@ export const predictionSubmitRateLimiter = createRateLimiter({
     req.user?.id ? `user:${req.user.id}` : defaultIpKeyGenerator(req),
   message: 'Too many prediction requests. Please slow down.',
 });
+
+export const chatSubmitRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 20,
+  keyGenerator: (req) =>
+    req.user?.id ? `user:${req.user.id}` : defaultIpKeyGenerator(req),
+  message: 'Too many chat messages. Please slow down before sending another.',
+});

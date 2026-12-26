@@ -152,6 +152,10 @@ const envSchema = z
     REDIS_URL: optionalNonEmptyString,
     GEMINI_API_KEY: optionalNonEmptyString,
     GEMINI_MODEL: optionalNonEmptyString,
+    GEMINI_MODERATION_TIMEOUT_MS: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(500).max(30_000).default(5000),
+    ),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {
