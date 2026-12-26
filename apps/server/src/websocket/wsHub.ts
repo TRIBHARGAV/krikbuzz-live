@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import type {
+  AiCommentaryRecord,
   ChatMessageRecord,
   ScoreOverResponse,
   WsBallDeliveryMessage,
@@ -587,6 +588,31 @@ export class WebSocketHub {
           err: err instanceof Error ? err.message : String(err),
         },
         'Failed to broadcast chat_message event',
+      );
+      return 0;
+    }
+  }
+
+  /**
+   * Broadcasts asynchronously generated AI ball commentary to subscribers of `matchId`.
+   */
+  public broadcastBallCommentary(record: AiCommentaryRecord): number {
+    try {
+      return this.broadcastToMatch(record.matchId, {
+        type: 'ball_commentary',
+        matchId: record.matchId,
+        ballSeq: record.ballSeq,
+        commentary: record.commentary,
+        createdAt: record.createdAt,
+      });
+    } catch (err) {
+      logger.warn(
+        {
+          matchId: record.matchId,
+          ballSeq: record.ballSeq,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        'Failed to broadcast ball_commentary event',
       );
       return 0;
     }

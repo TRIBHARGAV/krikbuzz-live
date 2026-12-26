@@ -3,6 +3,10 @@ import { app } from './app';
 import { allowedOrigins, env } from './config/env';
 import { logger } from './config/logger';
 import { closeDbPool, isDatabaseConfigured } from './db/client';
+import {
+  generateAndPersistBallCommentary,
+  setOnCommentaryGeneratedListener,
+} from './ai/commentary.service';
 import { setOnChatMessageListener } from './services/chat.service';
 import { getMatchReplayDeliveries } from './services/deliveryReplay.service';
 import { setOnOverScoredListener } from './services/prediction.service';
@@ -19,9 +23,16 @@ const wsHub = createWebSocketHub({
   replayFetcher: (matchId, lastSeq) => getMatchReplayDeliveries(matchId, lastSeq),
 }).attach(server);
 
-// Broadcast deliveries only after BallSimulator confirms PostgreSQL commit.
+// Broadcast deliveries only after BallSimulator confirms PostgreSQL commit,
+// then kick off asynchronous AI ball commentary without blocking live delivery.
 demoBallSimulator.setOnDelivery((result) => {
   wsHub.broadcastBallDelivery(result);
+  void generateAndPersistBallCommentary(result);
+});
+
+// Broadcast AI commentary once persisted to ai_commentary.
+setOnCommentaryGeneratedListener((record) => {
+  wsHub.broadcastBallCommentary(record);
 });
 
 // Broadcast prediction scoring & leaderboard updates only after scoring commits.

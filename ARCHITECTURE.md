@@ -245,22 +245,25 @@ Mobile clients frequently switch between Wi-Fi and cellular networks during live
 
 ---
 
-## 8. Background AI Processing Strategy (Proposed)
+## 8. Background AI Processing Strategy (Implemented: Module 08)
 
-Gemini API calls (commentary generation, chat toxicity moderation, grounded Q&A, innings summaries) have 300ms–3s latency and external rate limits. Therefore:
+Gemini API calls (commentary generation, chat moderation, grounded Q&A) have external latency and rate limits. Therefore:
 
-- **Never block the ball-delivery hot path:** The scoreboard update (`runs`, `wickets`, `overs`, `seq`) is broadcast immediately via WebSocket.
-- **Asynchronous Enrichment:** A background worker consumes the ball event, calls Gemini with bounded timeouts and structured JSON output, persists once into `ai_commentary` (enforced by `UNIQUE (match_id, ball_seq)`), and publishes an `ai_commentary` patch referencing `seq`.
-- **Grounded Q&A:** Fan questions are answered using only verified match state and recent ball events retrieved from Redis/PostgreSQL to prevent hallucinations, with per-user rate limiting.
+- **Never block the ball-delivery hot path:** `demoBallSimulator.setOnDelivery` in `server.ts` broadcasts `ball_delivery` immediately via WebSocket and invokes `generateAndPersistBallCommentary` (`apps/server/src/ai/commentary.service.ts`) asynchronously.
+- **Idempotent Enrichment:** Commentary is persisted at most once per `(match_id, ball_seq)` via `saveAiCommentaryIdempotent` (`ON CONFLICT (match_id, ball_seq) DO NOTHING`) and broadcast via `ball_commentary` on `/ws`.
+- **Grounded Q&A (`POST /api/matches/:id/ask`):** `askTheMatch` (`apps/server/src/ai/askMatch.service.ts`) fetches live PostgreSQL scoreboard, player stats, and recent balls, isolates `<UNTRUSTED_FAN_QUESTION>` from `<GROUNDED_MATCH_DATA>`, refuses unsupported facts, and fails closed (`503 AI_SERVICE_UNAVAILABLE`) when Gemini is unavailable.
+- **Chat Moderation (`apps/server/src/ai/moderation.service.ts`):** Synchronous pre-persistence 7-category moderation (`5` messages / `10s` per user), returning HTTP `422` on rejection and `503` on outage.
 
 ---
 
-## 9. Single Active Simulator Strategy (Proposed)
+## 9. Single Active Simulator Strategy (Module 09)
 
 Running multiple simulator loops across horizontally scaled pods would produce conflicting balls and duplicate `seq` numbers.
 
-- **Leader Election / Distributed Lease:** In Module 04 (Stage 4.5), `BallSimulator` acquires a PostgreSQL session advisory lock (`pg_try_advisory_lock(hashtext('krikbuzz_simulator:' || matchId))`) so only one worker can simulate `'demo'` at a time. Future modules can complement this with a Redis lease (`SET simulator:leader:<matchId> <instanceId> NX PX 10000`) when Redis Pub/Sub is added.
-- **Persistent Worker Requirement:** Serverless runtimes (e.g., Vercel Functions / AWS Lambda) terminate after each request and cannot sustain a continuous 3-second simulator loop. Production requires a persistent Node.js container/VM with `SIMULATOR_AUTO_START=true` and `SIGINT`/`SIGTERM` graceful shutdown.
+- **Leader Election / Distributed Lease:** `BallSimulator` acquires both an in-process guard (`activeInProcessMatches`) and a PostgreSQL session advisory lock (`pg_try_advisory_lock(hashtext('krikbuzz_simulator:' || matchId))`) on a dedicated `PoolClient` so only one worker can simulate `'demo'` at a time. Lock contention logs `'Simulator lock contention'` and rejects with `409 SIMULATOR_ALREADY_RUNNING`.
+- **Sequence Continuity & Continuous Demo Lifecycle:** On startup, `BallSimulator` recovers `lastSeq = MAX(seq)` from `balls`, restores the active innings and striker/non-striker/bowler lineup, and logs `'Simulator recovery'`. When `'demo'` completes both innings (`loopOnComplete: true`), `resetMatchCycleForLoop` transactionally resets `innings` counters (`total_runs = 0, wickets = 0, legal_balls = 0`) and `matches` (`status = 'live', current_innings = 1`) **without resetting `balls.seq`**, preserving monotonic WebSocket replay.
+- **Observability:** `GET /api/health` remains `{ "status": "ok" }`, while `GET /api/health/simulator` reports non-sensitive runtime status (`running`, `lockHeld`, `currentInningsNumber`, `lastSeq`, `lastError`, `deliveriesProcessed`).
+- **Persistent Worker Requirement:** Serverless runtimes (e.g., Vercel Functions / AWS Lambda) terminate after each request and cannot sustain a continuous 3-second simulator loop. Production requires a persistent Node.js container/VM with `SIMULATOR_AUTO_START=true` and `SIGINT`/`SIGTERM` graceful shutdown (awaiting any in-flight step and releasing the advisory lock).
 
 ---
 
@@ -296,7 +299,37 @@ Running multiple simulator loops across horizontally scaled pods would produce c
 
 ---
 
-## 13. Future Load Testing Strategy (Proposed)
+## 13. Production Deployment Topology (Module 10)
+
+```
+┌───────────────────────────┐
+│   Browser / Mobile PWA    │
+└──────┬───────────────┬────┘
+       │ HTTPS         │ HTTPS REST + WSS (/ws)
+       ▼               ▼
+┌──────────────┐  ┌────────────────────────────────────────────┐
+│ Vercel       │  │ Persistent Node.js Backend (@krikbuzz/server)│
+│ (@krikbuzz/  │  │ - Express HTTP API + Helmet + CORS + RateLimit│
+│  web)        │  │ - trust proxy = 1 (X-Forwarded-For client IP) │
+│              │  │ - Native ws hub attached to http.Server (/ws) │
+│ NEXT_PUBLIC_ │  │ - Always-live BallSimulator (SIMULATOR_AUTO_START)│
+│  API_URL     │  └──────────────┬───────────────┬─────────────┘
+│  WS_URL      │                 │               │
+└──────────────┘                 │ PostgreSQL    │ HTTPS (server-only)
+                                 │ SSL + Pool    ▼
+                                 ▼         ┌───────────────────┐
+                       ┌─────────────────┐ │ Google Gemini API │
+                       │ Supabase        │ │ (GEMINI_API_KEY)  │
+                       │ PostgreSQL      │ └───────────────────┘
+                       └─────────────────┘
+```
+
+- **Frontend (Vercel):** Serves the Next.js App Router UI. Uses `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL` (or `API_PROXY_TARGET` for HTTP rewrites) without any backend secrets in client bundles.
+- **Backend (Persistent Node.js Host):** Runs `node dist/server.js` on a single `http.Server` shared by Express (`/api/*`) and `WebSocketHub` (`/ws`), with `trust proxy = 1`, explicit `CLIENT_URL` CORS + WebSocket `Origin` allowlist, and `SIGINT`/`SIGTERM` graceful shutdown.
+
+---
+
+## 14. Future Load Testing Strategy (Proposed)
 
 *Note: No load tests have been executed yet (`tests/load/` is reserved for future modules).*
 

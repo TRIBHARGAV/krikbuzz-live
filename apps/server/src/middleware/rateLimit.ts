@@ -97,9 +97,17 @@ export const predictionSubmitRateLimiter = createRateLimiter({
 });
 
 export const chatSubmitRateLimiter = createRateLimiter({
-  windowMs: 60 * 1000,
-  maxRequests: 20,
+  windowMs: 10 * 1000,
+  maxRequests: 5,
   keyGenerator: (req) =>
     req.user?.id ? `user:${req.user.id}` : defaultIpKeyGenerator(req),
   message: 'Too many chat messages. Please slow down before sending another.',
+});
+
+export const askMatchRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 15,
+  keyGenerator: (req) =>
+    req.user?.id ? `user:${req.user.id}` : defaultIpKeyGenerator(req),
+  message: 'Too many match questions. Please wait a moment before asking again.',
 });

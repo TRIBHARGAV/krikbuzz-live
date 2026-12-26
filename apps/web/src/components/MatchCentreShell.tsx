@@ -9,11 +9,16 @@ import type {
   MatchScorecardResponse,
   PredictionBucket,
   PredictionRecord,
+  WsBallCommentaryMessage,
   WsBallDeliveryMessage,
   WsChatMessage,
   WsMatchStatusMessage,
   WsPredictionOverScoredMessage,
 } from '@krikbuzz/shared';
+import {
+  AskMatchCard,
+  formatAskMatchError,
+} from '@/components/AskMatchCard';
 import { useAuthSession } from '@/components/AuthProvider';
 import { ConnectionErrorState } from '@/components/ConnectionErrorState';
 import {
@@ -31,6 +36,7 @@ import { useBackendHealth } from '@/hooks/useBackendHealth';
 import { useMatchSocket } from '@/hooks/useMatchSocket';
 import {
   ApiError,
+  askMatchApi,
   fetchMatchBallsSince,
   fetchMatchChatMessages,
   fetchMatches,
@@ -43,6 +49,7 @@ import {
   submitPredictionApi,
 } from '@/lib/api';
 import {
+  applyBallCommentaryToScorecard,
   applyBallDeliveryToScorecard,
   applyMatchStatusToScorecard,
   getOverPredictionWindow,
@@ -104,6 +111,14 @@ export function MatchCentreShell() {
   const [chatError, setChatError] = useState<string | null>(null);
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [chatSubmitError, setChatSubmitError] = useState<string | null>(null);
+
+  // Ask the Match state
+  const [isAskingMatch, setIsAskingMatch] = useState(false);
+  const [askMatchAnswer, setAskMatchAnswer] = useState<string | null>(null);
+  const [askMatchLastQuestion, setAskMatchLastQuestion] = useState<
+    string | null
+  >(null);
+  const [askMatchError, setAskMatchError] = useState<string | null>(null);
 
   useEffect(() => {
     if (status !== 'connected') {
@@ -477,12 +492,17 @@ export function MatchCentreShell() {
     setChatMessages((prev) => mergeChatMessages(prev, [msg.message]));
   }, []);
 
+  const handleBallCommentary = useCallback((msg: WsBallCommentaryMessage) => {
+    setScorecard((prev) => applyBallCommentaryToScorecard(prev, msg));
+  }, []);
+
   const { wsStatus, lastSeq, lastError, reconnectAttempt, syncSeq } =
     useMatchSocket({
       matchId: selectedMatchId,
       initialSeq: scorecard?.latestSeq ?? 0,
       enabled: status === 'connected' && Boolean(selectedMatchId),
       onBallDelivery: handleBallDelivery,
+      onBallCommentary: handleBallCommentary,
       onMatchStatus: handleMatchStatus,
       onPredictionOverScored: handlePredictionOverScored,
       onChatMessage: handleChatMessage,
@@ -623,6 +643,32 @@ export function MatchCentreShell() {
         return false;
       } finally {
         setIsSendingChat(false);
+      }
+    },
+    [selectedMatchId, token, handleUnauthorized],
+  );
+
+  const handleAskMatch = useCallback(
+    async (question: string): Promise<string | null> => {
+      if (!selectedMatchId || !token) {
+        return null;
+      }
+      setAskMatchError(null);
+      setIsAskingMatch(true);
+      try {
+        const res = await askMatchApi(selectedMatchId, { question }, token);
+        setAskMatchAnswer(res.answer);
+        setAskMatchLastQuestion(question);
+        return res.answer;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleUnauthorized();
+          return null;
+        }
+        setAskMatchError(formatAskMatchError(err));
+        return null;
+      } finally {
+        setIsAskingMatch(false);
       }
     },
     [selectedMatchId, token, handleUnauthorized],
@@ -785,6 +831,15 @@ export function MatchCentreShell() {
                 }}
                 onSendMessage={handleSendChatMessage}
                 onClearSubmitError={() => setChatSubmitError(null)}
+              />
+
+              <AskMatchCard
+                currentUser={user}
+                onAskQuestion={handleAskMatch}
+                isAsking={isAskingMatch}
+                answer={askMatchAnswer}
+                lastQuestion={askMatchLastQuestion}
+                error={askMatchError}
               />
             </div>
           ) : null}

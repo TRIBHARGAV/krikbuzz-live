@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  WsBallCommentaryMessage,
   WsBallDeliveryMessage,
   WsClientMessage,
   WsChatMessage,
@@ -28,6 +29,7 @@ export interface UseMatchSocketOptions {
   initialSeq?: number;
   enabled?: boolean;
   onBallDelivery?: (message: WsBallDeliveryMessage) => void;
+  onBallCommentary?: (message: WsBallCommentaryMessage) => void;
   onMatchStatus?: (message: WsMatchStatusMessage) => void;
   onPredictionOverScored?: (message: WsPredictionOverScoredMessage) => void;
   onChatMessage?: (message: WsChatMessage) => void;
@@ -47,6 +49,7 @@ export function useMatchSocket({
   initialSeq = 0,
   enabled = true,
   onBallDelivery,
+  onBallCommentary,
   onMatchStatus,
   onPredictionOverScored,
   onChatMessage,
@@ -64,6 +67,7 @@ export function useMatchSocket({
   const subscribedMatchRef = useRef<string | null>(null);
 
   const onBallDeliveryRef = useRef(onBallDelivery);
+  const onBallCommentaryRef = useRef(onBallCommentary);
   const onMatchStatusRef = useRef(onMatchStatus);
   const onPredictionOverScoredRef = useRef(onPredictionOverScored);
   const onChatMessageRef = useRef(onChatMessage);
@@ -75,12 +79,14 @@ export function useMatchSocket({
 
   useEffect(() => {
     onBallDeliveryRef.current = onBallDelivery;
+    onBallCommentaryRef.current = onBallCommentary;
     onMatchStatusRef.current = onMatchStatus;
     onPredictionOverScoredRef.current = onPredictionOverScored;
     onChatMessageRef.current = onChatMessage;
     onReconcileNeededRef.current = onReconcileNeeded;
   }, [
     onBallDelivery,
+    onBallCommentary,
     onMatchStatus,
     onPredictionOverScored,
     onChatMessage,
@@ -273,6 +279,12 @@ export function useMatchSocket({
           case 'chat_message':
             if (msg.matchId === matchId) {
               onChatMessageRef.current?.(msg);
+            }
+            break;
+
+          case 'ball_commentary':
+            if (msg.matchId === matchId) {
+              onBallCommentaryRef.current?.(msg);
             }
             break;
 

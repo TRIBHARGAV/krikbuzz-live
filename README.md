@@ -2,8 +2,8 @@
 
 **Krikbuzz Live** is a mobile-first, real-time cricket match centre engineered to deliver low-latency ball-by-ball updates, live fan engagement, and AI-assisted match insights for large concurrent audiences.
 
-> **Current Stage:** **Module 07, Stage 7.4 — Real-Time Fan Chat & AI Moderation** (Complete alongside Modules 01–06).
-> AI commentary, Grounded AI Q&A, Redis Pub/Sub, PWA offline scorecard, voice Q&A, and push notifications are deferred to Modules 08+.
+> **Current Stage:** **Module 08 — AI Ball Commentary, Ask the Match & AI Moderation** (Complete alongside Modules 01–07).
+> Redis Pub/Sub horizontal scaling, AI innings summaries, offline PWA scorecard, voice Q&A, and wicket push notifications are deferred to Modules 09+.
 
 ---
 
@@ -429,8 +429,8 @@ npm run auth:create-admin
 - [x] 7. Live leaderboard (Backend ranked/paginated API, `prediction_over_scored` WS event, and frontend paginated leaderboard UI complete)
 - [x] 8. Real-time fan chat (Cursor-paginated REST history, `chat_message` WS broadcast, and `FanChatCard` UI complete)
 - [x] 9. AI chat moderation (Fail-closed Gemini moderation returning `422` on rejection and `503` on outage complete)
-- [ ] 10. AI-generated ball commentary
-- [ ] 11. Grounded AI match question answering
+- [x] 10. AI-generated ball commentary (Async post-commit Gemini commentary saved idempotently to `ai_commentary` + `ball_commentary` WS broadcast)
+- [x] 11. Grounded AI match question answering (`POST /api/matches/:id/ask` + `AskMatchCard` UI grounded in PostgreSQL stats)
 - [ ] 12. Redis Pub/Sub for horizontal scaling
 - [ ] 13. AI innings summaries
 - [ ] 14. Offline PWA scorecard
@@ -439,21 +439,54 @@ npm run auth:create-admin
 
 ---
 
-## Deployment Plan
+## Deployment Plan (Module 10 — Production Deployment Preparation)
 
 In local development, `apps/web/next.config.ts` rewrites relative HTTP requests from `/api/*` (`:3000`) to Express (`:4000`).
 
-In production, **a standard Next.js HTTP rewrite does not automatically handle WebSocket `Upgrade` handshakes**, and **serverless functions cannot maintain a continuous 3-second ball simulator timer**. Deploy using:
+In production, **Next.js / Vercel HTTP rewrites do NOT proxy WebSocket (`Upgrade`) handshakes**, and **serverless functions cannot maintain a continuous 3-second ball simulator timer**. Deploy using a split-origin or reverse-proxy topology:
 
-1. **Reverse Proxy + Single Public Origin:**
-   - `https://domain.com/*` -> Next.js frontend (`127.0.0.1:3000`)
-   - `https://domain.com/api/*` -> Express HTTP API (`127.0.0.1:4000`)
-   - `wss://domain.com/ws` -> Express HTTP server (`127.0.0.1:4000`) with `Upgrade` and `Connection: upgrade` headers forwarded for `ws`
+### 1. Frontend Deployment (Vercel — `@krikbuzz/web`)
+- **Framework Preset:** Next.js (monorepo build from root or `apps/web` with shared workspace build):
+  - Build command: `npm run build --workspace=@krikbuzz/shared && npm run build --workspace=@krikbuzz/web`
+  - Install command: `npm install`
+- **Frontend Environment Variables (Public Only — never put backend secrets here):**
+  - `NEXT_PUBLIC_API_URL=https://<your-backend-domain>` (used by `apps/web/src/lib/api.ts`)
+  - `NEXT_PUBLIC_WS_URL=wss://<your-backend-domain>/ws` (used by `apps/web/src/lib/matchState.ts`)
+  - Optional (if using server-side HTTP rewrite instead of `NEXT_PUBLIC_API_URL`): `API_PROXY_TARGET=https://<your-backend-domain>`
 
-2. **Persistent Worker Requirement for the Always-Live Demo Simulator:**
-   - Run `@krikbuzz/server` on a persistent Node.js container/VM/worker (e.g., Railway, Render, Fly.io, ECS, or a systemd-managed VM), **not** ephemeral serverless functions.
-   - Set `SIMULATOR_AUTO_START=true` only on the designated simulator worker (or single backend replica); PostgreSQL session advisory locks (`pg_try_advisory_lock`) prevent duplicate simulator loops against `'demo'` even if multiple replicas start.
-   - Graceful `SIGINT`/`SIGTERM` handlers stop the simulator timer, await any in-flight transaction, release the advisory lock, and close the PostgreSQL pool before exit.
+### 2. Backend Deployment (Persistent Node.js Host — `@krikbuzz/server`)
+Deploy `@krikbuzz/server` on a persistent container/VM host supporting long-lived Node.js processes and WebSocket `Upgrade` connections (e.g., Render, Railway, Fly.io, ECS, or a systemd-managed VM).
+- **Build command:** `npm run build --workspace=@krikbuzz/shared && npm run build --workspace=@krikbuzz/server`
+- **Start command:** `npm run start --workspace=@krikbuzz/server` (`node dist/server.js`)
+- **Required Backend Environment Variables:**
+  - `NODE_ENV=production`
+  - `PORT=4000` (or platform-injected `PORT`)
+  - `CLIENT_URL=https://<your-vercel-domain>` (comma-separated origins allowed for CORS and WebSocket `Origin` validation)
+  - `DATABASE_URL=postgresql://...` (Supabase PostgreSQL connection string; `DATABASE_SSL=auto` enables SSL automatically for non-localhost hosts)
+  - `JWT_SECRET=<at-least-32-char-random-secret>` (enforced by Zod in production)
+  - `JWT_EXPIRES_IN=7d`
+  - `SIMULATOR_AUTO_START=true` (on the designated simulator worker; PostgreSQL `pg_try_advisory_lock` prevents duplicate `'demo'` loops)
+  - `SIMULATOR_INTERVAL_MS=3000`
+  - `SIMULATOR_MAX_OVERS=20`
+  - `GEMINI_API_KEY=<server-only-gemini-key>`
+  - `GEMINI_MODEL=gemini-2.5-flash`
+  - `GEMINI_MODERATION_TIMEOUT_MS=5000`
+
+### 3. Database Migrations (Supabase PostgreSQL)
+- Run migrations safely before/during release without resetting or deleting existing production data:
+  ```bash
+  npm run db:migrate
+  ```
+- Seed initial `'demo'` match/players only on an empty database (`ON CONFLICT DO NOTHING`):
+  ```bash
+  npm run db:seed
+  ```
+
+### 4. Health Endpoints & Post-Deploy Smoke Tests
+- `GET https://<backend>/api/health` -> `200 OK` with `{"status":"ok"}`
+- `GET https://<backend>/api/health/simulator` -> `200 OK` with `{ autoStartEnabled, simulator: { running, lockHeld, lastSeq, ... } }`
+- `GET https://<backend>/api/matches/demo/scorecard` -> `200 OK` with live innings/scorecard
+- `WSS wss://<backend>/ws` -> connects and receives `connected` + `ball_delivery` events on `'demo'`
 
 ---
 
@@ -476,4 +509,23 @@ In production, **a standard Next.js HTTP rewrite does not automatically handle W
 | Module 05 (5.4) | Assisted with `useMatchSocket` `initialSeq` reconnect hardening, `module05.e2e.integration.test.ts`, and `matchCentre.unit.test.tsx` status/isolation tests | Verified full Simulator -> PostgreSQL -> WS broadcast -> replay -> REST scorecard E2E pipeline, secret scan, and all root checks |
 | Module 06 (6.1) | Assisted with `003_prediction_scoring_status.sql`, `prediction.service.ts`, `prediction.validator.ts`, `prediction.controller.ts`, `prediction.routes.ts`, and unit/integration tests | Verified bucket scoring (`10`/`3`/`0`), over locking, concurrent duplicate handling, idempotent scoring, and all root checks |
 | Module 06 (6.2) | Assisted with `getLeaderboardPage` deterministic tie-breaking/pagination, `GET /api/predictions/:matchId/leaderboard`, `prediction_over_scored` WS event, and unit/integration tests | Verified ranking, tie-breaking, pagination, single-emit post-commit WS delivery, replay continuity, and all root checks |
-| Module 06 (6.3) | Assisted with `/login`, `/signup`, `AuthProvider`, `OverPredictionsCard`, `LeaderboardCard`, `prediction_over_scored` WS handling, and frontend unit tests | Verified auth/prediction/leaderboard UI states, locked-over rules, pagination, secret scan, and `typecheck`/`lint`/`test`/`build` |
+| Module 07 (7.1–7.4) | Assisted with `chat_messages` cursor APIs, fail-closed Gemini moderation, `chat_message` WS broadcast, and `FanChatCard` UI | Verified 7-category moderation, `422`/`503` handling, `chat_message` room isolation, 5-viewport UI, and all root checks |
+| Module 08 | Assisted with async `commentary.service.ts`, grounded `askMatch.service.ts` (`POST /api/matches/:id/ask`), `ball_commentary` WS event, `AskMatchCard`, and unit/Supabase tests | Verified non-blocking commentary, idempotent `ai_commentary` persistence, grounded Ask the Match, 5/10s chat rate limit, and all root checks |
+| Module 09 | Assisted with continuous `demo` simulator cycle reset (`loopOnComplete`), `lockHeld` status, `GET /api/health/simulator`, structured Pino lifecycle logs, and multi-worker advisory lock/continuous loop integration tests | Verified PostgreSQL advisory lock contention/release, continuous cycle reset with monotonic `seq`, `/api/health` + `/api/health/simulator`, and all root checks |
+
+### Simulator Observability (`GET /api/health/simulator`)
+
+- `GET /api/health` remains strictly `{ "status": "ok" }` (`200 OK`).
+- `GET /api/health/simulator` exposes `{ autoStartEnabled, simulator: { matchId, running, lockHeld, currentInningsNumber, lastSeq, lastError, deliveriesProcessed } }` without exposing any database or API credentials.
+- Enable automatic continuous simulation for `'demo'` on persistent backend workers by setting `SIMULATOR_AUTO_START=true` in `.env`.
+
+### Configuring Gemini Credentials Locally
+
+1. Obtain a Google Gemini API key from Google AI Studio.
+2. In your root `.env` (never commit `.env`), set:
+   ```env
+   GEMINI_API_KEY=your_key_here
+   GEMINI_MODEL=gemini-2.5-flash
+   GEMINI_MODERATION_TIMEOUT_MS=5000
+   ```
+3. Restart `npm run dev`. Never place `GEMINI_API_KEY` in `NEXT_PUBLIC_*` variables.

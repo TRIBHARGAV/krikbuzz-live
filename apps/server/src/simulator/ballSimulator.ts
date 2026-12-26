@@ -45,6 +45,7 @@ export interface BallSimulatorOptions {
   matchId?: string;
   intervalMs?: number;
   maxOvers?: number;
+  loopOnComplete?: boolean;
   pool?: Pool;
   random?: () => number;
   onDelivery?: (result: PersistDeliveryResult) => void;
@@ -53,6 +54,7 @@ export interface BallSimulatorOptions {
 export interface BallSimulatorStatus {
   matchId: string;
   running: boolean;
+  lockHeld: boolean;
   currentInningsNumber: number | null;
   lastSeq: number;
   lastError: string | null;
@@ -381,6 +383,7 @@ export class BallSimulator {
   private readonly matchId: string;
   private readonly intervalMs: number;
   private readonly maxOvers: number;
+  private readonly loopOnComplete: boolean;
   private readonly explicitPool?: Pool;
   private readonly random: () => number;
 
@@ -402,6 +405,7 @@ export class BallSimulator {
     this.matchId = options.matchId ?? 'demo';
     this.intervalMs = options.intervalMs ?? env.SIMULATOR_INTERVAL_MS;
     this.maxOvers = options.maxOvers ?? env.SIMULATOR_MAX_OVERS;
+    this.loopOnComplete = options.loopOnComplete ?? this.matchId === 'demo';
     this.explicitPool = options.pool;
     this.random = options.random ?? Math.random;
     this.onDeliveryListener = options.onDelivery;
@@ -425,6 +429,8 @@ export class BallSimulator {
     return {
       matchId: this.matchId,
       running: this.running,
+      lockHeld:
+        this.lockClient !== null || activeInProcessMatches.has(this.matchId),
       currentInningsNumber: this.currentInnings?.inningsNumber ?? null,
       lastSeq: this.lastSeq,
       lastError: this.lastError,
@@ -438,6 +444,10 @@ export class BallSimulator {
 
   private async acquireWorkerLock(): Promise<void> {
     if (activeInProcessMatches.has(this.matchId)) {
+      logger.warn(
+        { matchId: this.matchId, reason: 'in_process_active' },
+        'Simulator lock contention',
+      );
       throw new AppError(
         409,
         'SIMULATOR_ALREADY_RUNNING',
@@ -455,6 +465,10 @@ export class BallSimulator {
         );
         if (!lockRes.rows[0]?.acquired) {
           client.release();
+          logger.warn(
+            { matchId: this.matchId, reason: 'pg_advisory_lock_held' },
+            'Simulator lock contention',
+          );
           throw new AppError(
             409,
             'SIMULATOR_ALREADY_RUNNING',
@@ -464,10 +478,14 @@ export class BallSimulator {
         client.on('error', (err) => {
           logger.error(
             { matchId: this.matchId, err: err.message },
-            'Simulator advisory lock connection error',
+            'Simulator failure',
           );
         });
         this.lockClient = client;
+        logger.info(
+          { matchId: this.matchId, lockType: 'pg_advisory_lock' },
+          'Simulator lock acquired',
+        );
       } catch (err) {
         if (this.lockClient !== client) {
           try {
@@ -518,14 +536,19 @@ export class BallSimulator {
     }
 
     if (match.status === 'completed') {
-      throw new AppError(
-        409,
-        'MATCH_ALREADY_COMPLETED',
-        `Match "${this.matchId}" is already completed`,
-      );
+      if (!this.loopOnComplete) {
+        throw new AppError(
+          409,
+          'MATCH_ALREADY_COMPLETED',
+          `Match "${this.matchId}" is already completed`,
+        );
+      }
+      await this.resetMatchCycleForLoop(pool);
+      match.status = 'live';
+      match.currentInnings = 1;
     }
 
-    const inningsList = await findInningsByMatchId(this.matchId, pool);
+    let inningsList = await findInningsByMatchId(this.matchId, pool);
     if (inningsList.length === 0) {
       throw new AppError(
         404,
@@ -554,15 +577,22 @@ export class BallSimulator {
         (i) => i.inningsNumber === activeInnings.inningsNumber + 1,
       );
       if (!nextInnings) {
-        await pool.query(
-          `UPDATE matches SET status = 'completed' WHERE id = $1`,
-          [this.matchId],
-        );
-        throw new AppError(
-          409,
-          'MATCH_ALREADY_COMPLETED',
-          `Match "${this.matchId}" has already completed all innings`,
-        );
+        if (!this.loopOnComplete) {
+          await pool.query(
+            `UPDATE matches SET status = 'completed' WHERE id = $1`,
+            [this.matchId],
+          );
+          throw new AppError(
+            409,
+            'MATCH_ALREADY_COMPLETED',
+            `Match "${this.matchId}" has already completed all innings`,
+          );
+        }
+        await this.resetMatchCycleForLoop(pool);
+        inningsList = await findInningsByMatchId(this.matchId, pool);
+        activeInnings =
+          inningsList.find((i) => i.inningsNumber === 1) ?? inningsList[0]!;
+        break;
       }
 
       await pool.query(
@@ -633,6 +663,72 @@ export class BallSimulator {
         this.matchId,
       ]);
     }
+
+    if (this.lastSeq > 0) {
+      logger.info(
+        {
+          matchId: this.matchId,
+          inningsNumber: activeInnings.inningsNumber,
+          lastSeq: this.lastSeq,
+          legalBalls: activeInnings.legalBalls,
+          totalRuns: activeInnings.totalRuns,
+          wickets: activeInnings.wickets,
+        },
+        'Simulator recovery',
+      );
+    }
+  }
+
+  /**
+   * Resets match and innings scoreboard counters for a new continuous demo cycle
+   * while preserving the permanent `balls` ledger and monotonic `seq` numbers.
+   */
+  private async resetMatchCycleForLoop(pool: Pool): Promise<void> {
+    if (typeof pool.connect === 'function') {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `UPDATE innings
+           SET total_runs = 0, wickets = 0, legal_balls = 0
+           WHERE match_id = $1`,
+          [this.matchId],
+        );
+        await client.query(
+          `UPDATE matches
+           SET status = 'live', current_innings = 1, updated_at = NOW()
+           WHERE id = $1`,
+          [this.matchId],
+        );
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+    } else {
+      await pool.query(
+        `UPDATE innings
+         SET total_runs = 0, wickets = 0, legal_balls = 0
+         WHERE match_id = $1`,
+        [this.matchId],
+      );
+      await pool.query(
+        `UPDATE matches
+         SET status = 'live', current_innings = 1, updated_at = NOW()
+         WHERE id = $1`,
+        [this.matchId],
+      );
+    }
+
+    logger.info(
+      {
+        matchId: this.matchId,
+        lastSeq: this.lastSeq,
+      },
+      'Simulator recovery',
+    );
   }
 
   public async start(): Promise<void> {
@@ -661,10 +757,11 @@ export class BallSimulator {
         matchId: this.matchId,
         intervalMs: this.intervalMs,
         maxOvers: this.maxOvers,
+        loopOnComplete: this.loopOnComplete,
         inningsNumber: this.currentInnings?.inningsNumber,
         lastSeq: this.lastSeq,
       },
-      'Ball simulator started',
+      'Simulator started',
     );
   }
 
@@ -713,7 +810,7 @@ export class BallSimulator {
       this.lastError = err instanceof Error ? err.message : String(err);
       logger.error(
         { matchId: this.matchId, lastSeq: this.lastSeq, err: this.lastError },
-        'Ball simulator delivery persistence failed; preserving pending delivery for retry',
+        'Simulator failure',
       );
     } finally {
       if (this.running) {
@@ -766,6 +863,18 @@ export class BallSimulator {
           commentary: generated.commentary,
           idempotencyKey: `sim-${this.matchId}-${crypto.randomUUID()}`,
         };
+
+        logger.debug(
+          {
+            matchId: this.matchId,
+            inningsNumber: this.currentInnings.inningsNumber,
+            runsOffBat: generated.runsOffBat,
+            extras: generated.extras,
+            extraType: generated.extraType,
+            wicket: generated.wicket,
+          },
+          'Delivery generated',
+        );
       }
 
       const deliveryToPersist = this.pendingDelivery;
@@ -773,6 +882,20 @@ export class BallSimulator {
         pool,
         maxOvers: this.maxOvers,
       });
+
+      logger.info(
+        {
+          matchId: this.matchId,
+          seq: result.ball.seq,
+          inningsNumber: this.currentInnings.inningsNumber,
+          overNumber: result.ball.overNumber,
+          ballNumber: result.ball.ballNumber,
+          totalRuns: result.innings.totalRuns,
+          wickets: result.innings.wickets,
+          overs: result.innings.overs,
+        },
+        'Delivery persisted',
+      );
 
       // Clear pendingDelivery and advance lineup only after confirmed commit.
       this.pendingDelivery = null;
@@ -819,6 +942,25 @@ export class BallSimulator {
             nextInnings.wickets,
             nextInnings.legalBalls,
           );
+        } else if (this.loopOnComplete) {
+          await this.resetMatchCycleForLoop(pool);
+          const refreshedInnings = await findInningsByMatchId(
+            this.matchId,
+            pool,
+          );
+          this.allInnings = refreshedInnings;
+          const firstInnings =
+            refreshedInnings.find((i) => i.inningsNumber === 1) ??
+            refreshedInnings[0];
+          if (firstInnings) {
+            this.currentInnings = firstInnings;
+            this.lineup = buildLineupForInnings(
+              firstInnings,
+              this.players,
+              firstInnings.wickets,
+              firstInnings.legalBalls,
+            );
+          }
         } else {
           await pool.query(
             `UPDATE matches SET status = 'completed' WHERE id = $1`,

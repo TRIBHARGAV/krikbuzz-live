@@ -11,6 +11,7 @@ import type {
   PlayerRole,
 } from '@krikbuzz/shared';
 import { getDbPool, type Queryable } from '../db/client';
+import { findAiCommentaryByMatch } from '../repositories/aiCommentary.repository';
 import { findBallsAfterSeq, getLatestBallSeq } from '../repositories/balls.repository';
 import {
   findInningsByMatchId,
@@ -90,7 +91,17 @@ export async function getMatchBallsSince(
   }
 
   const balls = await findBallsAfterSeq(matchId, since, limit, db);
-  return { balls };
+  if (balls.length === 0) {
+    return { balls };
+  }
+  const aiRecords = await findAiCommentaryByMatch(matchId, 200, db);
+  const aiBySeq = new Map(aiRecords.map((r) => [r.ballSeq, r.commentary]));
+  return {
+    balls: balls.map((b) => {
+      const aiCommentary = aiBySeq.get(b.seq);
+      return aiCommentary !== undefined ? { ...b, aiCommentary } : b;
+    }),
+  };
 }
 
 export async function getMatchScoreboard(
@@ -114,6 +125,16 @@ export async function getMatchScoreboard(
   const latestSeq =
     scorecard.recentBalls[0]?.seq ?? (await getLatestBallSeq(matchId, db));
 
+  const aiRecords =
+    scorecard.recentBalls.length > 0
+      ? await findAiCommentaryByMatch(matchId, 50, db)
+      : [];
+  const aiBySeq = new Map(aiRecords.map((r) => [r.ballSeq, r.commentary]));
+  const enrichedBalls = scorecard.recentBalls.map((b) => {
+    const aiCommentary = aiBySeq.get(b.seq);
+    return aiCommentary !== undefined ? { ...b, aiCommentary } : b;
+  });
+
   return {
     match: scorecard.match,
     status: scorecard.match.status,
@@ -121,7 +142,7 @@ export async function getMatchScoreboard(
     currentInnings,
     innings: inningsItems,
     latestSeq,
-    recentBalls: scorecard.recentBalls,
+    recentBalls: enrichedBalls,
     players: scorecard.players,
   };
 }

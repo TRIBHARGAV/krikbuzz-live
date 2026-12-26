@@ -1,4 +1,5 @@
 import type {
+  AskMatchResponse,
   MatchBallsResponse,
   MatchDetailResponse,
   MatchListResponse,
@@ -6,6 +7,10 @@ import type {
   MatchScorecardResponse,
 } from '@krikbuzz/shared';
 import type { Request, Response } from 'express';
+import {
+  askMatchQuestionSchema,
+  askTheMatch,
+} from '../ai/askMatch.service';
 import {
   getMatchBallsSince,
   getMatchDetail,
@@ -81,5 +86,26 @@ export async function getMatchPlayersController(
 ): Promise<void> {
   const matchId = getMatchIdParam(req);
   const result = await getMatchPlayersWithStats(matchId);
+  res.status(200).json(result);
+}
+
+export async function askMatchController(
+  req: Request,
+  res: Response<AskMatchResponse>,
+): Promise<void> {
+  if (!req.user) {
+    throw new AppError(401, 'UNAUTHORIZED', 'Authentication is required');
+  }
+
+  const matchId = getMatchIdParam(req);
+  const parsed = askMatchQuestionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const message = parsed.error.issues
+      .map((issue) => issue.message)
+      .join('; ');
+    throw new AppError(400, 'VALIDATION_ERROR', message);
+  }
+
+  const result = await askTheMatch(matchId, parsed.data.question);
   res.status(200).json(result);
 }

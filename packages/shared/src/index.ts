@@ -182,6 +182,7 @@ export interface BallRecord {
   wicketType: WicketType | null;
   dismissedPlayer: string | null;
   commentary: string;
+  aiCommentary?: string | null;
   idempotencyKey?: string | null;
   createdAt: string;
 }
@@ -466,6 +467,22 @@ export interface WsChatMessage {
   message: WsChatMessagePayload;
 }
 
+export interface AskMatchRequest {
+  question: string;
+}
+
+export interface AskMatchResponse {
+  answer: string;
+}
+
+export interface WsBallCommentaryMessage {
+  type: 'ball_commentary';
+  matchId: string;
+  ballSeq: number;
+  commentary: string;
+  createdAt: string;
+}
+
 export interface WsPongMessage {
   type: 'pong';
   serverTime: string;
@@ -487,5 +504,6 @@ export type WsServerMessage =
   | WsMatchStatusMessage
   | WsPredictionOverScoredMessage
   | WsChatMessage
+  | WsBallCommentaryMessage
   | WsPongMessage
   | WsErrorMessage;

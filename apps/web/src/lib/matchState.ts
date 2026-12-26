@@ -3,6 +3,7 @@ import type {
   ChatMessageRecord,
   InningsScoreboardItem,
   MatchScorecardResponse,
+  WsBallCommentaryMessage,
   WsBallDeliveryMessage,
   WsChatMessagePayload,
   WsMatchStatusMessage,
@@ -95,6 +96,40 @@ export function applyBallDeliveryToScorecard(
     latestSeq: msg.seq,
     currentInnings: updatedCurrentInnings,
     innings: updatedInnings,
+    recentBalls: nextRecentBalls,
+  };
+}
+
+/**
+ * Attaches asynchronously generated AI ball commentary onto the matching ball
+ * in `recentBalls` when `ball_commentary` arrives over WebSocket.
+ */
+export function applyBallCommentaryToScorecard(
+  current: MatchScorecardResponse | null,
+  msg: WsBallCommentaryMessage,
+): MatchScorecardResponse | null {
+  if (!current || current.match.id !== msg.matchId) {
+    return current;
+  }
+
+  let updated = false;
+  const nextRecentBalls = current.recentBalls.map((ball) => {
+    if (ball.seq !== msg.ballSeq) {
+      return ball;
+    }
+    updated = true;
+    return {
+      ...ball,
+      aiCommentary: msg.commentary,
+    };
+  });
+
+  if (!updated) {
+    return current;
+  }
+
+  return {
+    ...current,
     recentBalls: nextRecentBalls,
   };
 }

@@ -14,6 +14,10 @@ import { AppError } from './utils/AppError';
 export function createApp(): Express {
   const app = express();
 
+  // Trust the first reverse-proxy hop (Render, Railway, Fly.io, Nginx, ALB)
+  // so req.ip and rate limiters use the real client IP from X-Forwarded-For.
+  app.set('trust proxy', 1);
+
   // Security headers
   app.use(helmet());
 

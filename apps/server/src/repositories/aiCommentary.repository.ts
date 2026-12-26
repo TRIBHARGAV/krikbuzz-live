@@ -51,6 +51,45 @@ export async function saveAiCommentary(
   }
 }
 
+export interface SaveAiCommentaryIdempotentResult {
+  record: AiCommentaryRecord;
+  inserted: boolean;
+}
+
+/**
+ * Inserts AI commentary once per `(match_id, ball_seq)`. On conflict, returns
+ * the existing record with `inserted: false` so retries never duplicate rows.
+ */
+export async function saveAiCommentaryIdempotent(
+  input: SaveAiCommentaryInput,
+  db: Queryable = getDbPool(),
+): Promise<SaveAiCommentaryIdempotentResult> {
+  const result = await db.query<AiCommentaryRow>(
+    `INSERT INTO ai_commentary (match_id, ball_seq, commentary)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (match_id, ball_seq) DO NOTHING
+     RETURNING id, match_id, ball_seq, commentary, created_at`,
+    [input.matchId, input.ballSeq, input.commentary.trim()],
+  );
+
+  const insertedRow = result.rows[0];
+  if (insertedRow) {
+    return {
+      record: mapAiCommentary(insertedRow),
+      inserted: true,
+    };
+  }
+
+  const existing = await findAiCommentaryByBall(input.matchId, input.ballSeq, db);
+  if (!existing) {
+    throw new Error('AI commentary conflict occurred but existing record was not found');
+  }
+  return {
+    record: existing,
+    inserted: false,
+  };
+}
+
 export async function findAiCommentaryByBall(
   matchId: string,
   ballSeq: number,

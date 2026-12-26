@@ -302,9 +302,21 @@ export function LiveScoreboardCard({
                       >
                         {chip.label}
                       </span>
-                      <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <p className="text-sm text-slate-800">
-                          {ball.commentary || `${ball.bowler} to ${ball.striker}`}
+                          {ball.aiCommentary ? (
+                            <>
+                              <Badge
+                                variant="emerald"
+                                className="mr-1.5 px-1.5 py-0 text-[10px]"
+                              >
+                                AI
+                              </Badge>
+                              {ball.aiCommentary}
+                            </>
+                          ) : (
+                            ball.commentary || `${ball.bowler} to ${ball.striker}`
+                          )}
                         </p>
                         <p className="text-[11px] text-slate-500">
                           Seq #{ball.seq} &bull; {ball.striker} &bull;{' '}

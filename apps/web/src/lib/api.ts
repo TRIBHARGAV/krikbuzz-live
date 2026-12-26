@@ -1,4 +1,6 @@
 import type {
+  AskMatchRequest,
+  AskMatchResponse,
   AuthResponse,
   ChatMessagesPageResponse,
   CreateChatMessageRequest,
@@ -59,6 +61,16 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
   }
 }
 
+export function resolveApiUrl(path: string): string {
+  const baseUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (!baseUrl) {
+    return path;
+  }
+  const normalizedBase = baseUrl.replace(/\/+$/, '');
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${normalizedBase}${normalizedPath}`;
+}
+
 async function requestJson<T>(
   url: string,
   options: {
@@ -78,7 +90,7 @@ async function requestJson<T>(
     headers.Authorization = `Bearer ${options.token}`;
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(resolveApiUrl(url), {
     method: options.method ?? 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -252,6 +264,23 @@ export async function postMatchChatMessageApi(
 ): Promise<CreateChatMessageResponse> {
   return requestJson<CreateChatMessageResponse>(
     `/api/chat/${encodeURIComponent(matchId)}/messages`,
+    {
+      method: 'POST',
+      body: payload,
+      token,
+      signal,
+    },
+  );
+}
+
+export async function askMatchApi(
+  matchId: string,
+  payload: AskMatchRequest,
+  token: string,
+  signal?: AbortSignal,
+): Promise<AskMatchResponse> {
+  return requestJson<AskMatchResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/ask`,
     {
       method: 'POST',
       body: payload,
