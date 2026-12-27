@@ -157,15 +157,20 @@ export async function getMatchPlayersWithStats(
   }
 
   const innings = await findInningsByMatchId(matchId, db);
+  const activeInnings =
+    innings.find((inn) => inn.inningsNumber === match.currentInnings) ??
+    innings[0] ??
+    null;
   const teamNames = Array.from(
     new Set(innings.flatMap((inn) => [inn.battingTeam, inn.bowlingTeam])),
   );
 
-  if (teamNames.length === 0) {
+  if (teamNames.length === 0 || !activeInnings) {
     return { matchId, players: [] };
   }
 
-  // Batched SQL queries (no per-player N+1 queries) deriving stats solely from persisted balls.
+  // Batched SQL queries (no per-player N+1 queries) deriving stats solely from
+  // deliveries in the active simulation cycle AND active innings.
   const [playersRes, battingRes, bowlingRes, dismissedRes] = await Promise.all([
     db.query<PlayerRow>(
       `SELECT id, name, team, role, created_at
@@ -175,34 +180,45 @@ export async function getMatchPlayersWithStats(
       [teamNames],
     ),
     db.query<BattingAggRow>(
-      `SELECT striker,
-              COALESCE(SUM(runs_off_bat), 0)::int AS runs,
-              COUNT(*) FILTER (WHERE extra_type IS DISTINCT FROM 'wide')::int AS balls_faced,
-              COUNT(*) FILTER (WHERE runs_off_bat = 4)::int AS fours,
-              COUNT(*) FILTER (WHERE runs_off_bat = 6)::int AS sixes
-       FROM balls
-       WHERE match_id = $1
-       GROUP BY striker`,
-      [matchId],
+      `SELECT b.striker,
+              COALESCE(SUM(b.runs_off_bat), 0)::int AS runs,
+              COUNT(*) FILTER (WHERE b.extra_type IS DISTINCT FROM 'wide')::int AS balls_faced,
+              COUNT(*) FILTER (WHERE b.runs_off_bat = 4)::int AS fours,
+              COUNT(*) FILTER (WHERE b.runs_off_bat = 6)::int AS sixes
+       FROM balls b
+       INNER JOIN matches m ON m.id = b.match_id
+       WHERE b.match_id = $1
+         AND b.innings_id = $2
+         AND b.cycle_id = m.current_cycle_id
+       GROUP BY b.striker`,
+      [matchId, activeInnings.id],
     ),
     db.query<BowlingAggRow>(
-      `SELECT bowler,
-              COUNT(*) FILTER (WHERE is_legal_delivery = TRUE)::int AS legal_balls,
+      `SELECT b.bowler,
+              COUNT(*) FILTER (WHERE b.is_legal_delivery = TRUE)::int AS legal_balls,
               (
-                COALESCE(SUM(runs_off_bat), 0) +
-                COALESCE(SUM(extras) FILTER (WHERE extra_type IN ('wide', 'no_ball')), 0)
+                COALESCE(SUM(b.runs_off_bat), 0) +
+                COALESCE(SUM(b.extras) FILTER (WHERE b.extra_type IN ('wide', 'no_ball')), 0)
               )::int AS runs_conceded,
-              COUNT(*) FILTER (WHERE wicket = TRUE AND wicket_type IS DISTINCT FROM 'run_out')::int AS wickets
-       FROM balls
-       WHERE match_id = $1
-       GROUP BY bowler`,
-      [matchId],
+              COUNT(*) FILTER (WHERE b.wicket = TRUE AND b.wicket_type IS DISTINCT FROM 'run_out')::int AS wickets
+       FROM balls b
+       INNER JOIN matches m ON m.id = b.match_id
+       WHERE b.match_id = $1
+         AND b.innings_id = $2
+         AND b.cycle_id = m.current_cycle_id
+       GROUP BY b.bowler`,
+      [matchId, activeInnings.id],
     ),
     db.query<DismissedPlayerRow>(
-      `SELECT DISTINCT dismissed_player
-       FROM balls
-       WHERE match_id = $1 AND wicket = TRUE AND dismissed_player IS NOT NULL`,
-      [matchId],
+      `SELECT DISTINCT b.dismissed_player
+       FROM balls b
+       INNER JOIN matches m ON m.id = b.match_id
+       WHERE b.match_id = $1
+         AND b.innings_id = $2
+         AND b.cycle_id = m.current_cycle_id
+         AND b.wicket = TRUE
+         AND b.dismissed_player IS NOT NULL`,
+      [matchId, activeInnings.id],
     ),
   ]);
 

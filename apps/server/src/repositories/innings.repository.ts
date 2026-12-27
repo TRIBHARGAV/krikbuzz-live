@@ -69,11 +69,12 @@ export async function findInningsByMatchId(
   db: Queryable = getDbPool(),
 ): Promise<InningsRecord[]> {
   const result = await db.query<InningsRow>(
-    `SELECT id, match_id, innings_number, batting_team, bowling_team,
-            total_runs, wickets, legal_balls, created_at
-     FROM innings
-     WHERE match_id = $1
-     ORDER BY innings_number ASC`,
+    `SELECT i.id, i.match_id, i.innings_number, i.batting_team, i.bowling_team,
+            i.total_runs, i.wickets, i.legal_balls, i.created_at
+     FROM innings i
+     INNER JOIN matches m ON m.id = i.match_id
+     WHERE i.match_id = $1 AND i.cycle_id = m.current_cycle_id
+     ORDER BY i.innings_number ASC`,
     [matchId],
   );
   return result.rows.map(mapInnings);
@@ -85,10 +86,13 @@ export async function findInningsByMatchAndNumber(
   db: Queryable = getDbPool(),
 ): Promise<InningsRecord | null> {
   const result = await db.query<InningsRow>(
-    `SELECT id, match_id, innings_number, batting_team, bowling_team,
-            total_runs, wickets, legal_balls, created_at
-     FROM innings
-     WHERE match_id = $1 AND innings_number = $2`,
+    `SELECT i.id, i.match_id, i.innings_number, i.batting_team, i.bowling_team,
+            i.total_runs, i.wickets, i.legal_balls, i.created_at
+     FROM innings i
+     INNER JOIN matches m ON m.id = i.match_id
+     WHERE i.match_id = $1
+       AND i.cycle_id = m.current_cycle_id
+       AND i.innings_number = $2`,
     [matchId, inningsNumber],
   );
   const row = result.rows[0];
@@ -123,13 +127,14 @@ export async function getMatchScorecard(
 
   const safeLimit = Math.max(1, Math.min(recentBallsLimit, 100));
   const recentBallsResult = await db.query<Parameters<typeof mapBall>[0]>(
-    `SELECT id, match_id, innings_id, seq, over_number, ball_number,
-            striker, non_striker, bowler, runs_off_bat, extras, extra_type,
-            total_runs, is_legal_delivery, wicket, wicket_type,
-            dismissed_player, commentary, created_at
-     FROM balls
-     WHERE match_id = $1
-     ORDER BY seq DESC
+    `SELECT b.id, b.match_id, b.innings_id, b.seq, b.over_number, b.ball_number,
+            b.striker, b.non_striker, b.bowler, b.runs_off_bat, b.extras, b.extra_type,
+            b.total_runs, b.is_legal_delivery, b.wicket, b.wicket_type,
+            b.dismissed_player, b.commentary, b.created_at
+     FROM balls b
+     INNER JOIN matches m ON m.id = b.match_id
+     WHERE b.match_id = $1 AND b.cycle_id = m.current_cycle_id
+     ORDER BY b.seq DESC
      LIMIT $2`,
     [matchId, safeLimit],
   );

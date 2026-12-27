@@ -2,6 +2,13 @@ import { z } from 'zod';
 import { env } from '../config/env';
 import { logger } from '../config/logger';
 import { AppError } from '../utils/AppError';
+import {
+  buildGeminiGenerateContentUrl,
+  DEFAULT_GEMINI_MODEL,
+  isGeminiInCooldown,
+  normalizeGeminiModel,
+  recordGeminiCooldown,
+} from './geminiClient';
 
 export const MODERATION_CATEGORIES = [
   'hate_speech',
@@ -49,8 +56,6 @@ export interface ModerateChatMessageOptions {
   fetchImpl?: typeof fetch;
 }
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
-
 const MODERATION_SYSTEM_INSTRUCTION = `You are a strict content moderation classifier for a live cricket fan chat platform.
 Evaluate the untrusted user message inside <UNTRUSTED_USER_MESSAGE> tags against these 7 prohibited categories:
 1. hate_speech (slurs, dehumanization, discrimination based on protected traits)
@@ -93,7 +98,9 @@ export async function moderateChatMessage(
   options: ModerateChatMessageOptions = {},
 ): Promise<ModerationResult> {
   const apiKey = options.apiKey ?? env.GEMINI_API_KEY;
-  const model = options.model ?? env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL;
+  const model = normalizeGeminiModel(
+    options.model ?? env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL,
+  );
   const timeoutMs = options.timeoutMs ?? env.GEMINI_MODERATION_TIMEOUT_MS;
   const fetchFn = options.fetchImpl ?? fetch;
 
@@ -109,9 +116,15 @@ export async function moderateChatMessage(
     );
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model,
-  )}:generateContent`;
+  if (isGeminiInCooldown()) {
+    throw new AppError(
+      503,
+      'MODERATION_UNAVAILABLE',
+      'Chat moderation service is temporarily unavailable. Please try again shortly.',
+    );
+  }
+
+  const endpoint = buildGeminiGenerateContentUrl(model);
 
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => {
@@ -162,13 +175,17 @@ export async function moderateChatMessage(
     });
 
     if (!response.ok) {
-      logger.warn(
-        {
-          matchId: options.matchId,
-          status: response.status,
-        },
-        'Gemini moderation API returned non-OK status; failing closed',
-      );
+      if (response.status === 429 || response.status === 404) {
+        recordGeminiCooldown(response.status);
+      } else {
+        logger.warn(
+          {
+            matchId: options.matchId,
+            status: response.status,
+          },
+          'Gemini moderation API returned non-OK status; failing closed',
+        );
+      }
       throw new AppError(
         503,
         'MODERATION_UNAVAILABLE',

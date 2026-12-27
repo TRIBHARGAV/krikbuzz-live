@@ -680,26 +680,66 @@ export class BallSimulator {
   }
 
   /**
-   * Resets match and innings scoreboard counters for a new continuous demo cycle
-   * while preserving the permanent `balls` ledger and monotonic `seq` numbers.
+   * Starts a fresh simulation cycle atomically by incrementing `matches.current_cycle_id`
+   * and inserting new `innings` rows for the new cycle, preserving all historical
+   * `innings`, `balls`, and monotonic `seq` numbers.
    */
   private async resetMatchCycleForLoop(pool: Pool): Promise<void> {
+    let newCycleId = 0;
+
     if (typeof pool.connect === 'function') {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        await client.query(
-          `UPDATE innings
-           SET total_runs = 0, wickets = 0, legal_balls = 0
-           WHERE match_id = $1`,
+        const matchRes = await client.query<{ current_cycle_id: number }>(
+          `SELECT current_cycle_id
+           FROM matches
+           WHERE id = $1
+           FOR UPDATE`,
           [this.matchId],
         );
+        const currentCycleId = matchRes.rows[0]?.current_cycle_id ?? 1;
+        newCycleId = currentCycleId + 1;
+
+        const prevInningsRes = await client.query<{
+          innings_number: number;
+          batting_team: string;
+          bowling_team: string;
+        }>(
+          `SELECT innings_number, batting_team, bowling_team
+           FROM innings
+           WHERE match_id = $1 AND cycle_id = $2
+           ORDER BY innings_number ASC`,
+          [this.matchId, currentCycleId],
+        );
+
         await client.query(
           `UPDATE matches
-           SET status = 'live', current_innings = 1, updated_at = NOW()
-           WHERE id = $1`,
-          [this.matchId],
+           SET current_cycle_id = $1,
+               status = 'live',
+               current_innings = 1,
+               updated_at = NOW()
+           WHERE id = $2`,
+          [newCycleId, this.matchId],
         );
+
+        for (const inn of prevInningsRes.rows) {
+          await client.query(
+            `INSERT INTO innings (
+               match_id, cycle_id, innings_number, batting_team, bowling_team,
+               total_runs, wickets, legal_balls
+             )
+             VALUES ($1, $2, $3, $4, $5, 0, 0, 0)`,
+            [
+              this.matchId,
+              newCycleId,
+              inn.innings_number,
+              inn.batting_team,
+              inn.bowling_team,
+            ],
+          );
+        }
+
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK');
@@ -708,23 +748,57 @@ export class BallSimulator {
         client.release();
       }
     } else {
-      await pool.query(
-        `UPDATE innings
-         SET total_runs = 0, wickets = 0, legal_balls = 0
-         WHERE match_id = $1`,
+      const matchRes = await pool.query<{ current_cycle_id: number }>(
+        `SELECT current_cycle_id FROM matches WHERE id = $1`,
         [this.matchId],
       );
+      const currentCycleId = matchRes.rows[0]?.current_cycle_id ?? 1;
+      newCycleId = currentCycleId + 1;
+
+      const prevInningsRes = await pool.query<{
+        innings_number: number;
+        batting_team: string;
+        bowling_team: string;
+      }>(
+        `SELECT innings_number, batting_team, bowling_team
+         FROM innings
+         WHERE match_id = $1 AND cycle_id = $2
+         ORDER BY innings_number ASC`,
+        [this.matchId, currentCycleId],
+      );
+
       await pool.query(
         `UPDATE matches
-         SET status = 'live', current_innings = 1, updated_at = NOW()
-         WHERE id = $1`,
-        [this.matchId],
+         SET current_cycle_id = $1,
+             status = 'live',
+             current_innings = 1,
+             updated_at = NOW()
+         WHERE id = $2`,
+        [newCycleId, this.matchId],
       );
+
+      for (const inn of prevInningsRes.rows) {
+        await pool.query(
+          `INSERT INTO innings (
+             match_id, cycle_id, innings_number, batting_team, bowling_team,
+             total_runs, wickets, legal_balls
+           )
+           VALUES ($1, $2, $3, $4, $5, 0, 0, 0)`,
+          [
+            this.matchId,
+            newCycleId,
+            inn.innings_number,
+            inn.batting_team,
+            inn.bowling_team,
+          ],
+        );
+      }
     }
 
     logger.info(
       {
         matchId: this.matchId,
+        newCycleId,
         lastSeq: this.lastSeq,
       },
       'Simulator recovery',

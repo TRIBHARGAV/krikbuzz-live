@@ -2,13 +2,14 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { WsServerMessage } from '@krikbuzz/shared';
 import request from 'supertest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { askTheMatch } from '../src/ai/askMatch.service';
 import {
   generateAndPersistBallCommentary,
   setOnCommentaryGeneratedListener,
 } from '../src/ai/commentary.service';
+import { resetGeminiCooldown } from '../src/ai/geminiClient';
 import { app } from '../src/app';
 import * as aiCommentaryRepo from '../src/repositories/aiCommentary.repository';
 import type { PersistDeliveryResult } from '../src/services/deliveryPersistence.service';
@@ -53,6 +54,10 @@ function makeDeliveryResult(seq = 1): PersistDeliveryResult {
 }
 
 describe('Module 08 - AI Ball Commentary, Ask the Match & Chat Rate Limit Unit Tests', () => {
+  beforeEach(() => {
+    resetGeminiCooldown();
+  });
+
   afterEach(() => {
     setOnCommentaryGeneratedListener(null);
     vi.restoreAllMocks();

@@ -2,6 +2,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import * as dbClient from '../src/db/client';
+import * as aiCommentaryRepository from '../src/repositories/aiCommentary.repository';
 import * as ballsRepository from '../src/repositories/balls.repository';
 import * as inningsRepository from '../src/repositories/innings.repository';
 import * as matchesRepository from '../src/repositories/matches.repository';
@@ -114,6 +115,9 @@ describe('Module 04 Stage 4.6 - Match & Scoreboard Read APIs Unit Tests', () => 
           createdAt: now,
         },
       ]);
+    vi.spyOn(aiCommentaryRepository, 'findAiCommentaryByMatch').mockResolvedValueOnce(
+      [],
+    );
 
     const okRes = await request(app).get('/api/matches/demo/balls?since=1');
     expect(okRes.status).toBe(200);
@@ -226,7 +230,7 @@ describe('Module 04 Stage 4.6 - Match & Scoreboard Read APIs Unit Tests', () => 
           rowCount: 2,
         };
       }
-      if (sql.includes('GROUP BY striker')) {
+      if (sql.includes('GROUP BY b.striker') || sql.includes('GROUP BY striker')) {
         return {
           rows: [
             {
@@ -240,7 +244,7 @@ describe('Module 04 Stage 4.6 - Match & Scoreboard Read APIs Unit Tests', () => 
           rowCount: 1,
         };
       }
-      if (sql.includes('GROUP BY bowler')) {
+      if (sql.includes('GROUP BY b.bowler') || sql.includes('GROUP BY bowler')) {
         return {
           rows: [
             {

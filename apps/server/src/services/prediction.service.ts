@@ -109,10 +109,13 @@ export async function submitPrediction(
     }
 
     const inningsRes = await client.query<LockedInningsRow>(
-      `SELECT id, match_id, innings_number, wickets, legal_balls
-       FROM innings
-       WHERE match_id = $1 AND innings_number = $2
-       FOR UPDATE`,
+      `SELECT i.id, i.match_id, i.innings_number, i.wickets, i.legal_balls
+       FROM innings i
+       INNER JOIN matches m ON m.id = i.match_id
+       WHERE i.match_id = $1
+         AND i.innings_number = $2
+         AND i.cycle_id = m.current_cycle_id
+       FOR UPDATE OF i`,
       [input.matchId, input.inningsNumber],
     );
     const innings = inningsRes.rows[0];
@@ -297,10 +300,13 @@ export async function scoreCompletedOver(
     }
 
     const inningsRes = await client.query<LockedInningsRow>(
-      `SELECT id, match_id, innings_number, wickets, legal_balls
-       FROM innings
-       WHERE match_id = $1 AND innings_number = $2
-       FOR UPDATE`,
+      `SELECT i.id, i.match_id, i.innings_number, i.wickets, i.legal_balls
+       FROM innings i
+       INNER JOIN matches m ON m.id = i.match_id
+       WHERE i.match_id = $1
+         AND i.innings_number = $2
+         AND i.cycle_id = m.current_cycle_id
+       FOR UPDATE OF i`,
       [matchId, inningsNumber],
     );
     const innings = inningsRes.rows[0];

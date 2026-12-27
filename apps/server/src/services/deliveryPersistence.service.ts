@@ -56,6 +56,7 @@ export interface PersistDeliveryResult {
 interface LockedInningsRow {
   id: string;
   match_id: string;
+  cycle_id: number;
   innings_number: number;
   total_runs: number;
   wickets: number;
@@ -81,16 +82,17 @@ export async function persistValidatedDelivery(
     try {
       // 1. Lock parent match and target innings rows in consistent order to serialize
       // sequence allocation and innings score updates across concurrent writers.
-      const matchLock = await client.query<{ id: string }>(
-        'SELECT id FROM matches WHERE id = $1 FOR UPDATE',
+      const matchLock = await client.query<{ id: string; current_cycle_id: number }>(
+        'SELECT id, current_cycle_id FROM matches WHERE id = $1 FOR UPDATE',
         [input.matchId],
       );
-      if (matchLock.rowCount === 0) {
+      const lockedMatch = matchLock.rows[0];
+      if (!lockedMatch) {
         throw new AppError(404, 'MATCH_NOT_FOUND', `Match "${input.matchId}" not found`);
       }
 
       const inningsLock = await client.query<LockedInningsRow>(
-        `SELECT id, match_id, innings_number, total_runs, wickets, legal_balls
+        `SELECT id, match_id, cycle_id, innings_number, total_runs, wickets, legal_balls
          FROM innings
          WHERE id = $1 AND match_id = $2
          FOR UPDATE`,
@@ -102,6 +104,14 @@ export async function persistValidatedDelivery(
           404,
           'INNINGS_NOT_FOUND',
           `Innings "${input.inningsId}" not found for match "${input.matchId}"`,
+        );
+      }
+
+      if (lockedInnings.cycle_id !== lockedMatch.current_cycle_id) {
+        throw new AppError(
+          409,
+          'STALE_MATCH_CYCLE',
+          `Innings "${input.inningsId}" belongs to historical cycle ${lockedInnings.cycle_id}, not active cycle ${lockedMatch.current_cycle_id}`,
         );
       }
 
@@ -161,19 +171,19 @@ export async function persistValidatedDelivery(
       );
       const nextSeq = seqRes.rows[0]?.next_seq ?? 1;
 
-      // 5. Insert the permanent ball delivery record.
+      // 5. Insert the permanent ball delivery record tagged with the active cycle_id.
       const insertedBallRes = await client.query<Parameters<typeof mapBall>[0]>(
         `INSERT INTO balls (
-           match_id, innings_id, seq, over_number, ball_number,
+           match_id, innings_id, cycle_id, seq, over_number, ball_number,
            striker, non_striker, bowler, runs_off_bat, extras, extra_type,
            total_runs, is_legal_delivery, wicket, wicket_type,
            dismissed_player, commentary, idempotency_key
          )
          VALUES (
-           $1, $2, $3, $4, $5,
-           $6, $7, $8, $9, $10, $11,
-           $12, $13, $14, $15,
-           $16, $17, $18
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9, $10, $11, $12,
+           $13, $14, $15, $16,
+           $17, $18, $19
          )
          RETURNING id, match_id, innings_id, seq, over_number, ball_number,
                    striker, non_striker, bowler, runs_off_bat, extras, extra_type,
@@ -182,6 +192,7 @@ export async function persistValidatedDelivery(
         [
           input.matchId,
           input.inningsId,
+          lockedInnings.cycle_id,
           nextSeq,
           position.overNumber,
           position.ballNumber,

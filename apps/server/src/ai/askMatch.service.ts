@@ -7,8 +7,13 @@ import {
   getMatchScoreboard,
 } from '../services/matchRead.service';
 import { AppError } from '../utils/AppError';
-
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+import {
+  buildGeminiGenerateContentUrl,
+  DEFAULT_GEMINI_MODEL,
+  isGeminiInCooldown,
+  normalizeGeminiModel,
+  recordGeminiCooldown,
+} from './geminiClient';
 
 export const askMatchQuestionSchema = z.object({
   question: z
@@ -55,21 +60,144 @@ interface GeminiGenerateContentResponse {
   }>;
 }
 
+interface GroundedMatchContext {
+  match: {
+    id: string;
+    title: string;
+    status: string;
+    currentInningsNumber: number;
+    latestSeq: number;
+  };
+  currentInnings: {
+    inningsNumber: number;
+    battingTeam: string;
+    bowlingTeam: string;
+    totalRuns: number;
+    wickets: number;
+    overs: string;
+    legalBalls: number;
+    currentRunRate: number;
+  } | null;
+  inningsSummary: Array<{
+    inningsNumber: number;
+    battingTeam: string;
+    bowlingTeam: string;
+    totalRuns: number;
+    wickets: number;
+    overs: string;
+    currentRunRate: number;
+  }>;
+  topBatters: Array<{
+    name: string;
+    team: string;
+    runs: number;
+    ballsFaced: number;
+    fours: number;
+    sixes: number;
+    isOut: boolean;
+  }>;
+  topBowlers: Array<{
+    name: string;
+    team: string;
+    overs: string;
+    runsConceded: number;
+    wickets: number;
+  }>;
+  recentDeliveries: Array<{
+    seq: number;
+    over: string;
+    striker: string;
+    bowler: string;
+    totalRuns: number;
+    extraType: string | null;
+    wicket: boolean;
+    dismissedPlayer: string | null;
+    commentary: string | null;
+  }>;
+}
+
+/**
+ * Answers factual numerical and match-state questions strictly from persisted PostgreSQL
+ * match context when Gemini is unavailable or in quota cooldown.
+ * Returns `null` for questions that cannot be answered deterministically from the DB alone.
+ */
+export function answerMatchQuestionFromDb(
+  rawQuestion: string,
+  context: GroundedMatchContext,
+): string | null {
+  const q = rawQuestion.toLowerCase();
+  const inn = context.currentInnings;
+
+  if (
+    /\b(top\s*scorer|leading\s*scorer|most\s*runs|highest\s*scorer|who\s*scored\s*the\s*most)\b/.test(
+      q,
+    )
+  ) {
+    const leader = context.topBatters[0];
+    if (!leader || leader.runs === 0) {
+      return 'No batter has scored any runs yet in the current match data.';
+    }
+    return `${leader.name} (${leader.team}) is the top scorer with ${leader.runs} runs off ${leader.ballsFaced} balls (${leader.fours}x4, ${leader.sixes}x6).`;
+  }
+
+  if (
+    /\b(top\s*bowler|most\s*wickets|leading\s*wicket|best\s*bowler|who\s*took\s*the\s*most\s*wickets)\b/.test(
+      q,
+    )
+  ) {
+    const bowler = context.topBowlers[0];
+    if (!bowler) {
+      return 'No bowling figures are available yet in the current match data.';
+    }
+    return `${bowler.name} (${bowler.team}) leads the bowling with ${bowler.wickets} wicket(s) for ${bowler.runsConceded} runs in ${bowler.overs} overs.`;
+  }
+
+  if (/\b(run\s*rate|crr)\b/.test(q)) {
+    if (!inn) {
+      return 'Current run rate is unavailable because no active innings was found.';
+    }
+    return `${inn.battingTeam}'s current run rate in innings ${inn.inningsNumber} is ${inn.currentRunRate.toFixed(2)} (${inn.totalRuns}/${inn.wickets} in ${inn.overs} overs).`;
+  }
+
+  if (/\b(wicket|wickets|out)\b/.test(q)) {
+    if (!inn) {
+      return 'Wicket information is unavailable because no active innings was found.';
+    }
+    return `${inn.battingTeam} have lost ${inn.wickets} wicket(s) in innings ${inn.inningsNumber} (${inn.totalRuns}/${inn.wickets} in ${inn.overs} overs).`;
+  }
+
+  if (/\b(over|overs|ball|balls|last\s*delivery|latest\s*delivery|recent)\b/.test(q)) {
+    const latest = context.recentDeliveries[0];
+    if (
+      /\b(last\s*ball|last\s*delivery|latest\s*delivery|what\s*happened\s*last)\b/.test(
+        q,
+      ) &&
+      latest
+    ) {
+      return `Latest delivery (over ${latest.over}, seq #${latest.seq}): ${latest.bowler} to ${latest.striker}, ${latest.totalRuns} run(s)${latest.wicket ? `, WICKET (${latest.dismissedPlayer ?? latest.striker})` : ''}.`;
+    }
+    if (inn) {
+      return `Match is in innings ${inn.inningsNumber} at ${inn.overs} overs (${inn.legalBalls} legal balls bowled), score ${inn.totalRuns}/${inn.wickets}.`;
+    }
+  }
+
+  if (/\b(score|runs|total|status|match|innings)\b/.test(q)) {
+    if (!inn) {
+      return `${context.match.title} is currently ${context.match.status}.`;
+    }
+    return `${context.match.title} (${context.match.status}): ${inn.battingTeam} are ${inn.totalRuns}/${inn.wickets} in ${inn.overs} overs vs ${inn.bowlingTeam} (CRR ${inn.currentRunRate.toFixed(2)}).`;
+  }
+
+  return null;
+}
+
 export async function askTheMatch(
   matchId: string,
   rawQuestion: string,
   options: AskTheMatchOptions = {},
 ): Promise<AskMatchResponse> {
-  const apiKey = options.apiKey ?? env.GEMINI_API_KEY;
-  if (!apiKey || apiKey.trim().length === 0) {
-    throw new AppError(
-      503,
-      'AI_SERVICE_UNAVAILABLE',
-      'Ask the Match is temporarily unavailable. Please configure GEMINI_API_KEY and try again.',
-    );
-  }
-
-  // Fetch real, persisted match state & player statistics from PostgreSQL.
+  // Fetch real, persisted match state & player statistics from PostgreSQL first
+  // so factual questions can be answered reliably even if Gemini quota is exhausted.
   const [scorecard, playersData] = await Promise.all([
     getMatchScoreboard(matchId, 12),
     getMatchPlayersWithStats(matchId),
@@ -105,7 +233,7 @@ export async function askTheMatch(
       wickets: p.bowling.wickets,
     }));
 
-  const groundedContext = {
+  const groundedContext: GroundedMatchContext = {
     match: {
       id: scorecard.match.id,
       title: scorecard.match.title,
@@ -149,13 +277,34 @@ export async function askTheMatch(
     })),
   };
 
-  const model = options.model ?? env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL;
+  const apiKey = options.apiKey ?? env.GEMINI_API_KEY;
+  if (!apiKey || apiKey.trim().length === 0) {
+    throw new AppError(
+      503,
+      'AI_SERVICE_UNAVAILABLE',
+      'Ask the Match is temporarily unavailable. Please configure GEMINI_API_KEY and try again.',
+    );
+  }
+
+  if (isGeminiInCooldown()) {
+    const dbFallback = answerMatchQuestionFromDb(rawQuestion, groundedContext);
+    if (dbFallback) {
+      return { answer: dbFallback };
+    }
+    throw new AppError(
+      503,
+      'AI_SERVICE_UNAVAILABLE',
+      'Ask the Match is temporarily unavailable. Please try again shortly.',
+    );
+  }
+
+  const model = normalizeGeminiModel(
+    options.model ?? env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL,
+  );
   const timeoutMs = options.timeoutMs ?? env.GEMINI_MODERATION_TIMEOUT_MS;
   const fetchFn = options.fetchImpl ?? fetch;
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model,
-  )}:generateContent`;
+  const endpoint = buildGeminiGenerateContentUrl(model);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -197,10 +346,18 @@ export async function askTheMatch(
     });
 
     if (!response.ok) {
-      logger.warn(
-        { matchId, status: response.status },
-        'Gemini Ask the Match API returned non-OK status',
-      );
+      if (response.status === 429 || response.status === 404) {
+        recordGeminiCooldown(response.status);
+      } else {
+        logger.warn(
+          { matchId, status: response.status },
+          'Gemini Ask the Match API returned non-OK status',
+        );
+      }
+      const dbFallback = answerMatchQuestionFromDb(rawQuestion, groundedContext);
+      if (dbFallback) {
+        return { answer: dbFallback };
+      }
       throw new AppError(
         503,
         'AI_SERVICE_UNAVAILABLE',
@@ -250,6 +407,10 @@ export async function askTheMatch(
       },
       'Gemini Ask the Match request failed',
     );
+    const dbFallback = answerMatchQuestionFromDb(rawQuestion, groundedContext);
+    if (dbFallback) {
+      return { answer: dbFallback };
+    }
     throw new AppError(
       503,
       'AI_SERVICE_UNAVAILABLE',

@@ -7,12 +7,19 @@ import {
   saveAiCommentaryIdempotent,
 } from '../repositories/aiCommentary.repository';
 import type { PersistDeliveryResult } from '../services/deliveryPersistence.service';
-
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+import {
+  buildGeminiGenerateContentUrl,
+  DEFAULT_GEMINI_MODEL,
+  isGeminiInCooldown,
+  normalizeGeminiModel,
+  recordGeminiCooldown,
+} from './geminiClient';
 
 const commentaryResponseSchema = z.object({
   commentary: z.string().trim().min(1).max(280),
 });
+
+let commentaryRequestInFlight = false;
 
 export interface GenerateCommentaryOptions {
   apiKey?: string;
@@ -52,19 +59,23 @@ interface GeminiGenerateContentResponse {
 async function callGeminiForCommentary(
   result: PersistDeliveryResult,
   options: GenerateCommentaryOptions,
-): Promise<string | null> {
+): Promise<{ commentary: string | null; retryable: boolean }> {
   const apiKey = options.apiKey ?? env.GEMINI_API_KEY;
   if (!apiKey || apiKey.trim().length === 0) {
-    return null;
+    return { commentary: null, retryable: false };
   }
 
-  const model = options.model ?? env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL;
+  if (isGeminiInCooldown()) {
+    return { commentary: null, retryable: false };
+  }
+
+  const model = normalizeGeminiModel(
+    options.model ?? env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL,
+  );
   const timeoutMs = options.timeoutMs ?? env.GEMINI_MODERATION_TIMEOUT_MS;
   const fetchFn = options.fetchImpl ?? fetch;
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model,
-  )}:generateContent`;
+  const endpoint = buildGeminiGenerateContentUrl(model);
 
   const ballContext = {
     seq: result.ball.seq,
@@ -129,6 +140,11 @@ async function callGeminiForCommentary(
     });
 
     if (!response.ok) {
+      if (response.status === 429 || response.status === 404) {
+        recordGeminiCooldown(response.status);
+        return { commentary: null, retryable: false };
+      }
+
       logger.warn(
         {
           matchId: result.ball.matchId,
@@ -137,17 +153,20 @@ async function callGeminiForCommentary(
         },
         'Gemini commentary API returned non-OK status',
       );
-      return null;
+      return { commentary: null, retryable: response.status >= 500 };
     }
 
     const payload = (await response.json()) as GeminiGenerateContentResponse;
     const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!rawText) {
-      return null;
+      return { commentary: null, retryable: false };
     }
 
     const parsed = commentaryResponseSchema.safeParse(JSON.parse(rawText));
-    return parsed.success ? parsed.data.commentary : null;
+    return {
+      commentary: parsed.success ? parsed.data.commentary : null,
+      retryable: false,
+    };
   } catch (err) {
     logger.warn(
       {
@@ -157,7 +176,7 @@ async function callGeminiForCommentary(
       },
       'Gemini commentary request failed',
     );
-    return null;
+    return { commentary: null, retryable: true };
   } finally {
     clearTimeout(timer);
   }
@@ -171,6 +190,11 @@ export async function generateAndPersistBallCommentary(
   result: PersistDeliveryResult,
   options: GenerateCommentaryOptions = {},
 ): Promise<AiCommentaryRecord | null> {
+  if (commentaryRequestInFlight || isGeminiInCooldown()) {
+    return null;
+  }
+
+  commentaryRequestInFlight = true;
   try {
     const existing = await findAiCommentaryByBall(
       result.ball.matchId,
@@ -184,8 +208,12 @@ export async function generateAndPersistBallCommentary(
     let commentaryText: string | null = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      commentaryText = await callGeminiForCommentary(result, options);
-      if (commentaryText) {
+      const outcome = await callGeminiForCommentary(result, options);
+      if (outcome.commentary) {
+        commentaryText = outcome.commentary;
+        break;
+      }
+      if (!outcome.retryable) {
         break;
       }
     }
@@ -229,5 +257,7 @@ export async function generateAndPersistBallCommentary(
       'Non-fatal error in async AI ball commentary pipeline',
     );
     return null;
+  } finally {
+    commentaryRequestInFlight = false;
   }
 }
