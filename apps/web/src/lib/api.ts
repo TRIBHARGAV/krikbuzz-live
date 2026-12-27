@@ -62,14 +62,31 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
   }
 }
 
-export function resolveApiUrl(path: string): string {
-  const baseUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
-  if (!baseUrl) {
-    return path;
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const HEALTH_REQUEST_TIMEOUT_MS = 10_000;
+
+export function normalizeApiBaseUrl(rawUrl: string): string {
+  const cleaned = rawUrl.trim().replace(/^['"]|['"]$/g, '');
+  if (!cleaned) {
+    return '';
   }
-  const normalizedBase = baseUrl.replace(/\/+$/, '');
+
+  let withScheme = cleaned;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(withScheme)) {
+    const isLocal = /^(localhost|127\.0\.0\.1)(:|\/|$)/i.test(withScheme);
+    withScheme = `${isLocal ? 'http' : 'https'}://${withScheme}`;
+  }
+
+  return withScheme.replace(/\/+$/, '');
+}
+
+export function resolveApiUrl(path: string): string {
+  const baseUrl = normalizeApiBaseUrl(process.env.NEXT_PUBLIC_API_URL ?? '');
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return `${normalizedBase}${normalizedPath}`;
+  if (!baseUrl) {
+    return normalizedPath;
+  }
+  return `${baseUrl}${normalizedPath}`;
 }
 
 async function requestJson<T>(
@@ -79,6 +96,7 @@ async function requestJson<T>(
     body?: unknown;
     token?: string | null;
     signal?: AbortSignal;
+    timeoutMs?: number;
   } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
@@ -91,25 +109,64 @@ async function requestJson<T>(
     headers.Authorization = `Bearer ${options.token}`;
   }
 
-  const response = await fetch(resolveApiUrl(url), {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    cache: 'no-store',
-    signal: options.signal,
-  });
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, timeoutMs);
 
-  if (!response.ok) {
-    throw await parseErrorResponse(response);
+  const onCallerAbort = () => {
+    timeoutController.abort();
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timeoutId);
+      timeoutController.abort();
+    } else {
+      options.signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
   }
 
-  return (await response.json()) as T;
+  try {
+    const targetUrl = resolveApiUrl(url);
+    const response = await fetch(targetUrl, {
+      method: options.method ?? 'GET',
+      headers,
+      body:
+        options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      cache: 'no-store',
+      signal: timeoutController.signal,
+    });
+
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+
+    return (await response.json()) as T;
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(
+        408,
+        'REQUEST_TIMEOUT',
+        `API request to ${url} timed out after ${Math.round(timeoutMs / 1000)}s.`,
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+    options.signal?.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 export async function fetchApiHealth(
   signal?: AbortSignal,
 ): Promise<HealthResponse> {
-  const data = await requestJson<unknown>('/api/health', { signal });
+  const data = await requestJson<unknown>('/api/health', {
+    signal,
+    timeoutMs: HEALTH_REQUEST_TIMEOUT_MS,
+  });
   if (!isHealthResponse(data)) {
     throw new Error('Unexpected payload returned by /api/health');
   }

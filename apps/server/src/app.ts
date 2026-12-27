@@ -18,8 +18,12 @@ export function createApp(): Express {
   // so req.ip and rate limiters use the real client IP from X-Forwarded-For.
   app.set('trust proxy', 1);
 
-  // Security headers
-  app.use(helmet());
+  // Security headers (allow cross-origin API reads from separate Vercel frontend origin)
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    }),
+  );
 
   // Explicit CORS origin allowlist (server-to-server / proxy requests without Origin are permitted)
   app.use(

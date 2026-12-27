@@ -53,7 +53,10 @@ export function ConnectionErrorState({
           <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">
             /api/health
           </code>
-          . Ensure the Express API server is running on port 4000 and retry.
+          .{' '}
+          {process.env.NEXT_PUBLIC_API_URL
+            ? 'Verify the backend service is online and permits this origin, then retry.'
+            : 'Ensure the Express API server is running on port 4000 (or configure NEXT_PUBLIC_API_URL) and retry.'}
         </CardDescription>
       </CardHeader>
 

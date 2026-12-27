@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveApiUrl } from '../src/lib/api';
+import {
+  fetchApiHealth,
+  normalizeApiBaseUrl,
+  resolveApiUrl,
+} from '../src/lib/api';
 import {
   normalizeAndValidateWebSocketUrl,
   resolveWebSocketUrl,
@@ -90,5 +94,47 @@ describe('Module 10 & Production WS Fix - Frontend URL Resolution', () => {
     expect(() => resolveWebSocketUrl()).toThrow(
       /WebSocket URL is not configured/,
     );
+  });
+
+  it('normalizes NEXT_PUBLIC_API_URL with missing scheme or surrounding quotes', () => {
+    expect(normalizeApiBaseUrl('"https://krikbuzz-live-55d1.onrender.com/"')).toBe(
+      'https://krikbuzz-live-55d1.onrender.com',
+    );
+    expect(normalizeApiBaseUrl('krikbuzz-live-55d1.onrender.com')).toBe(
+      'https://krikbuzz-live-55d1.onrender.com',
+    );
+    expect(normalizeApiBaseUrl('localhost:4000/')).toBe('http://localhost:4000');
+
+    process.env.NEXT_PUBLIC_API_URL = 'krikbuzz-live-55d1.onrender.com/';
+    expect(resolveApiUrl('/api/health')).toBe(
+      'https://krikbuzz-live-55d1.onrender.com/api/health',
+    );
+  });
+
+  it('aborts /api/health with REQUEST_TIMEOUT when the server does not respond', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          (_url: string, init?: RequestInit) =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                reject(new DOMException('Aborted', 'AbortError'));
+              });
+            }),
+        ),
+      );
+
+      const healthPromise = fetchApiHealth();
+      const assertion = expect(healthPromise).rejects.toMatchObject({
+        status: 408,
+        code: 'REQUEST_TIMEOUT',
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

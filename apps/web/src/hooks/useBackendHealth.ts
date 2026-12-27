@@ -40,10 +40,14 @@ export function useBackendHealth(): BackendHealthState & { retry: () => void } {
         if (controller.signal.aborted) {
           return;
         }
-        const message =
+        const rawMessage =
           err instanceof Error
             ? err.message
             : 'Unable to connect to the backend health endpoint';
+        const message =
+          rawMessage === 'Failed to fetch'
+            ? 'Failed to fetch: could not reach backend API (check that the server is running and NEXT_PUBLIC_API_URL / CORS allow this origin).'
+            : rawMessage;
 
         setState({
           status: 'disconnected',

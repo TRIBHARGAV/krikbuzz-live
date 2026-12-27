@@ -1,8 +1,11 @@
 import path from 'node:path';
 import type { NextConfig } from 'next';
 
-const apiProxyTarget =
-  process.env.API_PROXY_TARGET ?? 'http://localhost:4000';
+const rawProxyTarget =
+  process.env.API_PROXY_TARGET?.trim() ||
+  process.env.NEXT_PUBLIC_API_URL?.trim() ||
+  'http://localhost:4000';
+const apiProxyTarget = rawProxyTarget.replace(/\/+$/, '');
 const monorepoRoot = path.resolve(__dirname, '../..');
 
 const nextConfig: NextConfig = {
