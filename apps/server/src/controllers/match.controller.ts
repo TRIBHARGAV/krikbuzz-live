@@ -4,6 +4,7 @@ import type {
   MatchDetailResponse,
   MatchListResponse,
   MatchPlayersResponse,
+  MatchReplayResponse,
   MatchScorecardResponse,
 } from '@krikbuzz/shared';
 import type { Request, Response } from 'express';
@@ -16,11 +17,15 @@ import {
   getMatchDetail,
   getMatchesList,
   getMatchPlayersWithStats,
+  getMatchReplay,
   getMatchScoreboard,
 } from '../services/matchRead.service';
 import { BallSimulator, demoBallSimulator } from '../simulator/ballSimulator';
 import { AppError } from '../utils/AppError';
-import { matchBallsQuerySchema } from '../validators/match.validator';
+import {
+  matchBallsQuerySchema,
+  matchReplayQuerySchema,
+} from '../validators/match.validator';
 
 function getMatchIdParam(req: Request): string {
   const id = req.params.id;
@@ -87,6 +92,28 @@ export async function getMatchPlayersController(
 ): Promise<void> {
   const matchId = getMatchIdParam(req);
   const result = await getMatchPlayersWithStats(matchId);
+  res.status(200).json(result);
+}
+
+export async function getMatchReplayController(
+  req: Request,
+  res: Response<MatchReplayResponse>,
+): Promise<void> {
+  const matchId = getMatchIdParam(req);
+  const parsed = matchReplayQuerySchema.safeParse({
+    cycleId: req.query.cycleId,
+    innings: req.query.innings,
+  });
+
+  if (!parsed.success) {
+    const message = parsed.error.issues.map((i) => i.message).join('; ');
+    throw new AppError(400, 'INVALID_QUERY', message);
+  }
+
+  const result = await getMatchReplay(matchId, {
+    cycleId: parsed.data.cycleId,
+    inningsNumber: parsed.data.innings,
+  });
   res.status(200).json(result);
 }
 

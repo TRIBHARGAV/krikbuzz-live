@@ -13,6 +13,7 @@ import type {
   MatchListResponse,
   MatchPlayersResponse,
   MatchPredictionStatsResponse,
+  MatchReplayResponse,
   MatchScorecardResponse,
   SignupRequest,
   SubmitPredictionRequest,
@@ -159,6 +160,25 @@ export async function fetchMatchPlayers(
 ): Promise<MatchPlayersResponse> {
   return requestJson<MatchPlayersResponse>(
     `/api/matches/${encodeURIComponent(matchId)}/players`,
+    { signal },
+  );
+}
+
+export async function fetchMatchReplay(
+  matchId: string,
+  options: { cycleId?: number; inningsNumber?: number } = {},
+  signal?: AbortSignal,
+): Promise<MatchReplayResponse> {
+  const params = new URLSearchParams();
+  if (options.cycleId !== undefined) {
+    params.set('cycleId', String(options.cycleId));
+  }
+  if (options.inningsNumber !== undefined) {
+    params.set('innings', String(options.inningsNumber));
+  }
+  const qs = params.toString();
+  return requestJson<MatchReplayResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/replay${qs ? `?${qs}` : ''}`,
     { signal },
   );
 }

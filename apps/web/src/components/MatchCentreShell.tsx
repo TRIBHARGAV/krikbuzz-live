@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useState } from 'react';
 import type {
   ChatMessageRecord,
@@ -16,22 +17,37 @@ import type {
   WsPredictionOverScoredMessage,
 } from '@krikbuzz/shared';
 import {
-  AskMatchCard,
   formatAskMatchError,
 } from '@/components/AskMatchCard';
 import { useAuthSession } from '@/components/AuthProvider';
 import { ConnectionErrorState } from '@/components/ConnectionErrorState';
 import {
-  FanChatCard,
   formatChatSubmissionError,
 } from '@/components/FanChatCard';
-import { LeaderboardCard } from '@/components/LeaderboardCard';
 import { LiveScoreboardCard } from '@/components/LiveScoreboardCard';
 import { MatchEmptyState } from '@/components/MatchEmptyState';
 import { Navbar } from '@/components/Navbar';
 import { OverPredictionsCard } from '@/components/OverPredictionsCard';
 import { ScoreboardSkeleton } from '@/components/ScoreboardSkeleton';
 import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
+
+const MatchReplayCard = dynamic(
+  () => import('@/components/MatchReplayCard').then((m) => m.MatchReplayCard),
+  { ssr: false, loading: () => <Skeleton className="h-44 w-full rounded-2xl" /> },
+);
+const LeaderboardCard = dynamic(
+  () => import('@/components/LeaderboardCard').then((m) => m.LeaderboardCard),
+  { ssr: false, loading: () => <Skeleton className="h-44 w-full rounded-2xl" /> },
+);
+const FanChatCard = dynamic(
+  () => import('@/components/FanChatCard').then((m) => m.FanChatCard),
+  { ssr: false, loading: () => <Skeleton className="h-44 w-full rounded-2xl" /> },
+);
+const AskMatchCard = dynamic(
+  () => import('@/components/AskMatchCard').then((m) => m.AskMatchCard),
+  { ssr: false, loading: () => <Skeleton className="h-44 w-full rounded-2xl" /> },
+);
 import { useBackendHealth } from '@/hooks/useBackendHealth';
 import { useMatchSocket } from '@/hooks/useMatchSocket';
 import {
@@ -780,6 +796,8 @@ export function MatchCentreShell() {
                 onRefresh={handleManualSync}
                 isRefreshing={isRefreshingMatch}
               />
+
+              <MatchReplayCard matchId={scorecard.match.id} />
 
               <OverPredictionsCard
                 scorecard={scorecard}

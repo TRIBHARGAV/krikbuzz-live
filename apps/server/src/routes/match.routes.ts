@@ -8,6 +8,7 @@ import {
   getMatchBallsController,
   getMatchByIdController,
   getMatchPlayersController,
+  getMatchReplayController,
   getMatchScorecardController,
   listMatchesController,
   simulateMatchController,
@@ -30,6 +31,7 @@ matchRouter.get('/:id', getMatchByIdController);
 matchRouter.get('/:id/balls', getMatchBallsController);
 matchRouter.get('/:id/scorecard', getMatchScorecardController);
 matchRouter.get('/:id/players', getMatchPlayersController);
+matchRouter.get('/:id/replay', getMatchReplayController);
 matchRouter.get('/:id/leaderboard', (req, res, next) => {
   (req.params as Record<string, string>).matchId = req.params.id ?? '';
   void getMatchLeaderboardController(req, res).catch(next);

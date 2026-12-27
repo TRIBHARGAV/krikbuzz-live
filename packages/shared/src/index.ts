@@ -507,3 +507,21 @@ export type WsServerMessage =
   | WsBallCommentaryMessage
   | WsPongMessage
   | WsErrorMessage;
+
+// ============================================================================
+// Match Replay Contracts
+// ============================================================================
+
+export interface ReplayCycleSummary {
+  cycleId: number;
+  innings: InningsScoreboardItem[];
+}
+
+export interface MatchReplayResponse {
+  matchId: string;
+  cycleId: number;
+  inningsNumber: number;
+  availableCycles: ReplayCycleSummary[];
+  innings: InningsScoreboardItem | null;
+  balls: BallRecord[];
+}

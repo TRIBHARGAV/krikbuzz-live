@@ -24,3 +24,27 @@ export const matchBallsQuerySchema = z.object({
 });
 
 export type MatchBallsQuery = z.infer<typeof matchBallsQuerySchema>;
+
+export const matchReplayQuerySchema = z.object({
+  cycleId: z.preprocess(
+    (value) => (value === undefined || value === '' ? undefined : value),
+    z
+      .string()
+      .regex(/^\d+$/, 'Query parameter "cycleId" must be a positive integer')
+      .transform(Number)
+      .refine((n) => Number.isSafeInteger(n) && n >= 1, {
+        message: 'Query parameter "cycleId" must be a positive integer',
+      })
+      .optional(),
+  ),
+  innings: z.preprocess(
+    (value) => (value === undefined || value === '' ? undefined : value),
+    z
+      .string()
+      .regex(/^[12]$/, 'Query parameter "innings" must be 1 or 2')
+      .transform(Number)
+      .optional(),
+  ),
+});
+
+export type MatchReplayQuery = z.infer<typeof matchReplayQuerySchema>;
