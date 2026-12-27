@@ -45,4 +45,26 @@ describe('Module 10 - Production Deployment Readiness', () => {
     expect(res.status).toBe(403);
     expect(res.body?.error?.code).toBe('CORS_ORIGIN_DENIED');
   });
+
+  it('prefers TEST_DATABASE_URL only when NODE_ENV=test', () => {
+    const testEnv = parseEnv({
+      NODE_ENV: 'test',
+      DATABASE_URL: 'postgresql://prod-user@prod.example.com:5432/postgres',
+      TEST_DATABASE_URL: 'postgresql://postgres@127.0.0.1:5432/krikbuzz_test',
+    });
+    expect(testEnv.DATABASE_URL).toBe(
+      'postgresql://postgres@127.0.0.1:5432/krikbuzz_test',
+    );
+
+    const prodEnv = parseEnv({
+      NODE_ENV: 'production',
+      CLIENT_URL: 'https://krikbuzz-live.vercel.app',
+      JWT_SECRET: 'a-very-strong-production-secret-at-least-32-chars',
+      DATABASE_URL: 'postgresql://prod-user@prod.example.com:5432/postgres',
+      TEST_DATABASE_URL: 'postgresql://postgres@127.0.0.1:5432/krikbuzz_test',
+    });
+    expect(prodEnv.DATABASE_URL).toBe(
+      'postgresql://prod-user@prod.example.com:5432/postgres',
+    );
+  });
 });

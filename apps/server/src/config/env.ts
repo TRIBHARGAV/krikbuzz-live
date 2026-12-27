@@ -9,7 +9,17 @@ import { z } from 'zod';
  * is `apps/server`, so loading the root `.env` explicitly ensures consistent config.
  */
 function loadEnvironmentFiles(): void {
+  const isTestEnv = process.env.NODE_ENV === 'test';
+  const testCandidatePaths = isTestEnv
+    ? [
+        path.resolve(process.cwd(), '.env.test.local'),
+        path.resolve(process.cwd(), '.env.test'),
+        path.resolve(__dirname, '../../../../.env.test.local'),
+        path.resolve(__dirname, '../../../../.env.test'),
+      ]
+    : [];
   const candidatePaths = [
+    ...testCandidatePaths,
     path.resolve(process.cwd(), '.env.local'),
     path.resolve(process.cwd(), '.env'),
     path.resolve(__dirname, '../../../../.env.local'),
@@ -181,7 +191,14 @@ const envSchema = z
 export type Env = z.infer<typeof envSchema>;
 
 export function parseEnv(rawEnv: NodeJS.ProcessEnv): Env {
-  const result = envSchema.safeParse(rawEnv);
+  const effectiveEnv: NodeJS.ProcessEnv =
+    rawEnv.NODE_ENV === 'test' &&
+    typeof rawEnv.TEST_DATABASE_URL === 'string' &&
+    rawEnv.TEST_DATABASE_URL.trim() !== ''
+      ? { ...rawEnv, DATABASE_URL: rawEnv.TEST_DATABASE_URL }
+      : rawEnv;
+
+  const result = envSchema.safeParse(effectiveEnv);
   if (!result.success) {
     const formattedIssues = result.error.issues
       .map((issue) => `${issue.path.join('.') || 'env'}: ${issue.message}`)

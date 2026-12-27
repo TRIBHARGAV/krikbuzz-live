@@ -7,19 +7,59 @@ import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as moderationService from '../src/ai/moderation.service';
 import { app } from '../src/app';
+import { env } from '../src/config/env';
 import { closeDbPool, getDbPool, isDatabaseConfigured } from '../src/db/client';
 import { runMigrations } from '../src/db/migrate';
 import { saveChatMessage } from '../src/repositories/chat.repository';
 import { AppError } from '../src/utils/AppError';
 import { signAccessToken } from '../src/utils/jwt';
 
-const hasDatabaseUrl = isDatabaseConfigured();
+function checkIsolatedTestDatabase(): { ready: boolean; reason?: string } {
+  const candidateUrl =
+    process.env.TEST_DATABASE_URL?.trim() || env.DATABASE_URL;
+  if (!isDatabaseConfigured() || !candidateUrl) {
+    return {
+      ready: false,
+      reason: 'Skipped prerequisite: DATABASE_URL / TEST_DATABASE_URL is not configured.',
+    };
+  }
 
-describe.skipIf(!hasDatabaseUrl)(
+  try {
+    const parsed = new URL(candidateUrl);
+    const host = parsed.hostname.toLowerCase();
+    const isLocalHost =
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '[::1]';
+    if (isLocalHost) {
+      return { ready: true };
+    }
+    return {
+      ready: false,
+      reason:
+        'Skipped prerequisite: refusing to run destructive chat integration tests against non-local database host. Configure TEST_DATABASE_URL or DATABASE_URL with localhost, 127.0.0.1, or ::1.',
+    };
+  } catch {
+    return {
+      ready: false,
+      reason: 'Skipped prerequisite: configured database URL is invalid.',
+    };
+  }
+}
+
+const dbPrerequisite = checkIsolatedTestDatabase();
+if (!dbPrerequisite.ready && dbPrerequisite.reason) {
+  console.info(`[chat.integration.test] ${dbPrerequisite.reason}`);
+}
+
+describe.skipIf(!dbPrerequisite.ready)(
   'Module 07 Stages 7.1–7.2 - Chat & Moderation Supabase Integration Tests',
   () => {
     const testMatchId = `test-chat-7-1-${Date.now()}`;
     const createdUserIds: string[] = [];
+    let dbInitialized = false;
+    let matchInserted = false;
     let fan1: { userId: string; token: string };
     let fan2: { userId: string; token: string };
 
@@ -41,7 +81,20 @@ describe.skipIf(!hasDatabaseUrl)(
     }
 
     beforeAll(async () => {
-      await runMigrations();
+      try {
+        await runMigrations();
+        dbInitialized = true;
+      } catch (err) {
+        const pgCode =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : 'UNKNOWN';
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Database setup failed before chat integration tests (code=${pgCode}): ${message}`,
+        );
+      }
+
       const pool = getDbPool();
 
       await pool.query(
@@ -49,6 +102,7 @@ describe.skipIf(!hasDatabaseUrl)(
          VALUES ($1, 'Stage 7.1-7.2 Chat Integration Match', 'live', 1)`,
         [testMatchId],
       );
+      matchInserted = true;
 
       fan1 = await createTestFan('Chat Fan One');
       fan2 = await createTestFan('Chat Fan Two');
@@ -59,14 +113,23 @@ describe.skipIf(!hasDatabaseUrl)(
     });
 
     afterAll(async () => {
-      const pool = getDbPool();
-      await pool.query('DELETE FROM matches WHERE id = $1', [testMatchId]);
-      if (createdUserIds.length > 0) {
-        await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
-          createdUserIds,
-        ]);
+      try {
+        if (dbInitialized) {
+          const pool = getDbPool();
+          if (matchInserted) {
+            await pool.query('DELETE FROM matches WHERE id = $1', [
+              testMatchId,
+            ]);
+          }
+          if (createdUserIds.length > 0) {
+            await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
+              createdUserIds,
+            ]);
+          }
+        }
+      } finally {
+        await closeDbPool();
       }
-      await closeDbPool();
     }, 20_000);
 
     it('moderates messages before persistence, returns 422 on rejection, fails closed 503 on outage, and hides blocked messages from public reads', async () => {

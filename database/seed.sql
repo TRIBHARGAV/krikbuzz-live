@@ -12,6 +12,7 @@ ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO innings (
   match_id,
+  cycle_id,
   innings_number,
   batting_team,
   bowling_team,
@@ -20,9 +21,9 @@ INSERT INTO innings (
   legal_balls
 )
 VALUES
-  ('demo', 1, 'Metro Strikers', 'Coastal Titans', 0, 0, 0),
-  ('demo', 2, 'Coastal Titans', 'Metro Strikers', 0, 0, 0)
-ON CONFLICT (match_id, innings_number) DO NOTHING;
+  ('demo', 1, 1, 'Metro Strikers', 'Coastal Titans', 0, 0, 0),
+  ('demo', 1, 2, 'Coastal Titans', 'Metro Strikers', 0, 0, 0)
+ON CONFLICT (match_id, cycle_id, innings_number) DO NOTHING;
 
 INSERT INTO players (name, team, role)
 VALUES

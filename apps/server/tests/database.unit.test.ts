@@ -158,7 +158,9 @@ describe('Module 02 - SQL Schema & Seed Contracts', () => {
 
     expect(seedSql).toContain("'demo'");
     expect(seedSql).toContain('ON CONFLICT (id) DO NOTHING');
-    expect(seedSql).toContain('ON CONFLICT (match_id, innings_number) DO NOTHING');
+    expect(seedSql).toContain(
+      'ON CONFLICT (match_id, cycle_id, innings_number) DO NOTHING',
+    );
     expect(seedSql).toContain('ON CONFLICT (name, team) DO NOTHING');
   });
 
