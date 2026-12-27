@@ -5,6 +5,7 @@ import { AppError } from '../utils/AppError';
 import {
   buildGeminiGenerateContentUrl,
   DEFAULT_GEMINI_MODEL,
+  getGeminiCooldownState,
   isGeminiInCooldown,
   normalizeGeminiModel,
   recordGeminiCooldown,
@@ -289,6 +290,32 @@ async function callPrimaryGeminiModeration(
   } finally {
     clearTimeout(timeoutHandle);
   }
+}
+
+export interface ModerationProviderDiagnostics {
+  primaryConfigured: boolean;
+  secondaryConfigured: boolean;
+  primaryCooldownActive: boolean;
+  primaryCooldownRemainingMs: number;
+  primaryCooldownReason: 'quota_exhausted' | 'model_not_found' | null;
+}
+
+/**
+ * Returns non-sensitive moderation provider configuration and cooldown diagnostics.
+ * Never exposes API keys or URLs.
+ */
+export function getModerationProviderDiagnostics(): ModerationProviderDiagnostics {
+  const cooldown = getGeminiCooldownState('moderation');
+  return {
+    primaryConfigured: Boolean(env.GEMINI_API_KEY?.trim()),
+    secondaryConfigured: Boolean(
+      env.MODERATION_FALLBACK_URL?.trim() &&
+        env.MODERATION_FALLBACK_API_KEY?.trim(),
+    ),
+    primaryCooldownActive: cooldown.active,
+    primaryCooldownRemainingMs: cooldown.remainingMs,
+    primaryCooldownReason: cooldown.reason,
+  };
 }
 
 /**

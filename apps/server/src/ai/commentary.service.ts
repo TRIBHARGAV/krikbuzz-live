@@ -4,6 +4,7 @@ import { env } from '../config/env';
 import { logger } from '../config/logger';
 import {
   findAiCommentaryByBall,
+  findMissingCommentaryDeliveries,
   saveAiCommentaryIdempotent,
 } from '../repositories/aiCommentary.repository';
 import type { PersistDeliveryResult } from '../services/deliveryPersistence.service';
@@ -30,12 +31,132 @@ export interface GenerateCommentaryOptions {
   minIntervalMs?: number;
 }
 
-const DEFAULT_COMMENTARY_MIN_INTERVAL_MS = 15_000;
-let lastCommentaryCallAtMs = 0;
+const MAX_COMMENTARY_QUEUE_SIZE = 50;
+const commentaryQueue: Array<{
+  key: string;
+  result: PersistDeliveryResult;
+  options: GenerateCommentaryOptions;
+}> = [];
+const queuedKeys = new Set<string>();
+let queueWorkerActive = false;
 
 export function resetCommentaryThrottle(): void {
-  lastCommentaryCallAtMs = 0;
+  commentaryQueue.length = 0;
+  queuedKeys.clear();
+  queueWorkerActive = false;
   commentaryRequestInFlight = false;
+}
+
+let retryWorkerTimer: NodeJS.Timeout | null = null;
+let retrySweepInFlight = false;
+
+/**
+ * Queries PostgreSQL for persisted deliveries in the active cycle missing an `ai_commentary`
+ * row and enqueues them for sequential generation without blocking live scoring or WS.
+ */
+export async function recoverMissingBallCommentary(
+  matchId = 'demo',
+  options: GenerateCommentaryOptions & { limit?: number } = {},
+): Promise<number> {
+  if (
+    retrySweepInFlight ||
+    isGeminiInCooldown('commentary') ||
+    !(options.apiKey ?? env.GEMINI_API_KEY)?.trim()
+  ) {
+    return 0;
+  }
+
+  retrySweepInFlight = true;
+  try {
+    const missing = await findMissingCommentaryDeliveries(
+      matchId,
+      options.limit ?? 5,
+    );
+    let enqueued = 0;
+    for (const delivery of missing) {
+      if (enqueueBallCommentary(delivery, options)) {
+        enqueued += 1;
+      }
+    }
+    return enqueued;
+  } catch (err) {
+    logger.warn(
+      {
+        matchId,
+        err: err instanceof Error ? err.message : String(err),
+      },
+      'Non-fatal error during missing AI commentary recovery sweep',
+    );
+    return 0;
+  } finally {
+    retrySweepInFlight = false;
+  }
+}
+
+export function startCommentaryRetryWorker(
+  matchId = 'demo',
+  intervalMs = 15_000,
+): void {
+  if (retryWorkerTimer) {
+    return;
+  }
+  retryWorkerTimer = setInterval(() => {
+    void recoverMissingBallCommentary(matchId);
+  }, intervalMs);
+  retryWorkerTimer.unref();
+}
+
+export function stopCommentaryRetryWorker(): void {
+  if (retryWorkerTimer) {
+    clearInterval(retryWorkerTimer);
+    retryWorkerTimer = null;
+  }
+}
+
+async function processCommentaryQueue(): Promise<void> {
+  if (queueWorkerActive) {
+    return;
+  }
+  queueWorkerActive = true;
+  try {
+    while (commentaryQueue.length > 0) {
+      const item = commentaryQueue.shift();
+      if (!item) {
+        continue;
+      }
+      try {
+        await generateAndPersistBallCommentary(item.result, item.options);
+      } finally {
+        queuedKeys.delete(item.key);
+      }
+    }
+  } finally {
+    queueWorkerActive = false;
+  }
+}
+
+/**
+ * Enqueues a committed delivery for asynchronous sequential commentary generation
+ * without blocking live ball persistence or WebSocket delivery.
+ */
+export function enqueueBallCommentary(
+  result: PersistDeliveryResult,
+  options: GenerateCommentaryOptions = {},
+): boolean {
+  const key = `${result.ball.matchId}:${result.ball.seq}`;
+  if (queuedKeys.has(key)) {
+    return false;
+  }
+  if (commentaryQueue.length >= MAX_COMMENTARY_QUEUE_SIZE) {
+    const dropped = commentaryQueue.shift();
+    if (dropped) {
+      queuedKeys.delete(dropped.key);
+    }
+  }
+  queuedKeys.add(key);
+  commentaryQueue.push({ key, result, options });
+  void processCommentaryQueue();
+  return true;
 }
 
 export type CommentaryGeneratedListener = (record: AiCommentaryRecord) => void;
@@ -203,18 +324,7 @@ export async function generateAndPersistBallCommentary(
     return null;
   }
 
-  // Throttle background commentary in production so 3s simulator deliveries do not
-  // exhaust Gemini free-tier RPM needed by interactive chat moderation & Ask the Match.
-  const minIntervalMs =
-    options.minIntervalMs ??
-    (options.fetchImpl ? 0 : DEFAULT_COMMENTARY_MIN_INTERVAL_MS);
-  const now = Date.now();
-  if (minIntervalMs > 0 && now - lastCommentaryCallAtMs < minIntervalMs) {
-    return null;
-  }
-
   commentaryRequestInFlight = true;
-  lastCommentaryCallAtMs = now;
   try {
     const existing = await findAiCommentaryByBall(
       result.ball.matchId,

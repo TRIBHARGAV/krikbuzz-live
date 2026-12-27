@@ -4,7 +4,9 @@ import {
   askTheMatch,
 } from '../src/ai/askMatch.service';
 import {
+  enqueueBallCommentary,
   generateAndPersistBallCommentary,
+  recoverMissingBallCommentary,
   resetCommentaryThrottle,
 } from '../src/ai/commentary.service';
 import {
@@ -12,7 +14,10 @@ import {
   normalizeGeminiModel,
   resetGeminiCooldown,
 } from '../src/ai/geminiClient';
-import { moderateChatMessage } from '../src/ai/moderation.service';
+import {
+  getModerationProviderDiagnostics,
+  moderateChatMessage,
+} from '../src/ai/moderation.service';
 import * as aiCommentaryRepo from '../src/repositories/aiCommentary.repository';
 import type { PersistDeliveryResult } from '../src/services/deliveryPersistence.service';
 import * as matchReadService from '../src/services/matchRead.service';
@@ -206,16 +211,31 @@ describe('Gemini Quota Resilience & Deterministic DB Fallback', () => {
     });
     expect(crrRes.answer).toContain('8.67');
 
-    // Off-topic question cannot be answered from DB and still fails safely with 503
-    await expect(
-      askTheMatch('demo', 'What is the weather in Mumbai?', {
+    // Recent deliveries question returns actual persisted deliveries
+    const recentRes = await askTheMatch(
+      'demo',
+      'What happened in recent deliveries?',
+      {
         apiKey: 'test-key',
         fetchImpl: fetch429 as unknown as typeof fetch,
-      }),
-    ).rejects.toMatchObject({
-      statusCode: 503,
-      code: 'AI_SERVICE_UNAVAILABLE',
-    });
+      },
+    );
+    expect(recentRes.answer).toContain('Recent deliveries:');
+    expect(recentRes.answer).toContain('Aarav Sharma');
+    expect(recentRes.answer).toContain('Vikram Rao');
+
+    // Off-topic question receives deterministic refusal rather than 503
+    const weatherRes = await askTheMatch(
+      'demo',
+      'What is the weather in Mumbai?',
+      {
+        apiKey: 'test-key',
+        fetchImpl: fetch429 as unknown as typeof fetch,
+      },
+    );
+    expect(weatherRes.answer).toContain(
+      'only answers questions about persisted match data',
+    );
   });
 
   it('keeps chat moderation fail-closed (503) on 429 and during cooldown', async () => {
@@ -354,23 +374,23 @@ describe('Gemini Quota Resilience & Deterministic DB Fallback', () => {
     expect(primary429ThenSecondaryOk).toHaveBeenCalledTimes(2);
   });
 
-  it('throttles rapid commentary calls within minIntervalMs', async () => {
+  it('processes queued commentary deliveries sequentially and deduplicates by matchId:seq', async () => {
     vi.spyOn(aiCommentaryRepo, 'findAiCommentaryByBall').mockResolvedValue(
       null,
     );
     vi.spyOn(
       aiCommentaryRepo,
       'saveAiCommentaryIdempotent',
-    ).mockResolvedValue({
+    ).mockImplementation(async (input) => ({
       inserted: true,
       record: {
-        id: 'ai-1',
-        matchId: 'demo',
-        ballSeq: 1,
-        commentary: 'Great boundary!',
+        id: `ai-${input.ballSeq}`,
+        matchId: input.matchId,
+        ballSeq: input.ballSeq,
+        commentary: input.commentary,
         createdAt: new Date().toISOString(),
       },
-    });
+    }));
 
     const okFetch = vi.fn().mockResolvedValue(
       new Response(
@@ -391,22 +411,86 @@ describe('Gemini Quota Resilience & Deterministic DB Fallback', () => {
       ),
     );
 
-    const first = await generateAndPersistBallCommentary(makeSampleDelivery(1), {
+    const queued1 = enqueueBallCommentary(makeSampleDelivery(1), {
       apiKey: 'test-key',
-      minIntervalMs: 15_000,
       fetchImpl: okFetch as unknown as typeof fetch,
     });
-    expect(first?.commentary).toBe('Great boundary!');
+    const dup1 = enqueueBallCommentary(makeSampleDelivery(1), {
+      apiKey: 'test-key',
+      fetchImpl: okFetch as unknown as typeof fetch,
+    });
+    const queued2 = enqueueBallCommentary(makeSampleDelivery(2), {
+      apiKey: 'test-key',
+      fetchImpl: okFetch as unknown as typeof fetch,
+    });
 
-    const throttled = await generateAndPersistBallCommentary(
-      makeSampleDelivery(2),
-      {
-        apiKey: 'test-key',
-        minIntervalMs: 15_000,
-        fetchImpl: okFetch as unknown as typeof fetch,
-      },
+    expect(queued1).toBe(true);
+    expect(dup1).toBe(false);
+    expect(queued2).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(okFetch).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('recovers missing persisted ball commentary after restart or cooldown expiry', async () => {
+    vi.spyOn(
+      aiCommentaryRepo,
+      'findMissingCommentaryDeliveries',
+    ).mockResolvedValueOnce([makeSampleDelivery(10), makeSampleDelivery(11)]);
+    vi.spyOn(aiCommentaryRepo, 'findAiCommentaryByBall').mockResolvedValue(
+      null,
     );
-    expect(throttled).toBeNull();
-    expect(okFetch).toHaveBeenCalledTimes(1);
+    vi.spyOn(
+      aiCommentaryRepo,
+      'saveAiCommentaryIdempotent',
+    ).mockImplementation(async (input) => ({
+      inserted: true,
+      record: {
+        id: `ai-${input.ballSeq}`,
+        matchId: input.matchId,
+        ballSeq: input.ballSeq,
+        commentary: input.commentary,
+        createdAt: new Date().toISOString(),
+      },
+    }));
+
+    const okFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({ commentary: 'Recovered commentary!' }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const enqueued = await recoverMissingBallCommentary('demo', {
+      apiKey: 'test-key',
+      fetchImpl: okFetch as unknown as typeof fetch,
+    });
+    expect(enqueued).toBe(2);
+
+    await vi.waitFor(() => {
+      expect(okFetch).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('exposes non-sensitive moderation provider diagnostics', () => {
+    const diag = getModerationProviderDiagnostics();
+    expect(diag).toMatchObject({
+      primaryConfigured: expect.any(Boolean),
+      secondaryConfigured: expect.any(Boolean),
+      primaryCooldownActive: false,
+    });
   });
 });

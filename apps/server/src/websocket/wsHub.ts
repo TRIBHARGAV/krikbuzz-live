@@ -50,6 +50,7 @@ interface ClientMeta {
   clientId: string;
   isAlive: boolean;
   subscribedMatches: Set<string>;
+  preferBallEventType?: boolean;
 }
 
 export interface WebSocketHubOptions {
@@ -254,6 +255,7 @@ export class WebSocketHub {
             lastSeq = parsedSince;
           }
 
+          meta.preferBallEventType = true;
           this.subscribeClient(ws, queryMatchId, lastSeq);
         }
       } catch {
@@ -411,7 +413,10 @@ export class WebSocketHub {
         if (msg.seq <= highestSeq) {
           continue;
         }
-        if (!this.sendToClient(ws, msg)) {
+        const outbound = meta.preferBallEventType
+          ? ({ ...msg, type: 'ball' } as WsServerMessage)
+          : msg;
+        if (!this.sendToClient(ws, outbound)) {
           return;
         }
         highestSeq = msg.seq;
@@ -436,7 +441,10 @@ export class WebSocketHub {
         if (bufferedMsg.seq <= highestSeq) {
           continue;
         }
-        if (!this.sendToClient(ws, bufferedMsg)) {
+        const outbound = meta.preferBallEventType
+          ? ({ ...bufferedMsg, type: 'ball' } as WsServerMessage)
+          : bufferedMsg;
+        if (!this.sendToClient(ws, outbound)) {
           return;
         }
         highestSeq = bufferedMsg.seq;
@@ -666,10 +674,21 @@ export class WebSocketHub {
     }
 
     const serialized = JSON.stringify(message);
+    let serializedBall: string | null = null;
     let sentCount = 0;
 
     for (const ws of Array.from(room)) {
-      if (this.sendSerialized(ws, serialized)) {
+      let payload = serialized;
+      if (
+        message.type === 'ball_delivery' &&
+        this.clients.get(ws)?.preferBallEventType
+      ) {
+        if (!serializedBall) {
+          serializedBall = JSON.stringify({ ...message, type: 'ball' });
+        }
+        payload = serializedBall;
+      }
+      if (this.sendSerialized(ws, payload)) {
         sentCount += 1;
       }
     }

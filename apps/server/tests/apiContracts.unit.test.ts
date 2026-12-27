@@ -81,7 +81,7 @@ describe('Round 2 API & WebSocket Contract Tests', () => {
       expect(messages.map((m) => m.type)).toEqual([
         'connected',
         'subscribed',
-        'ball_delivery',
+        'ball',
         'replay_complete',
       ]);
       const replayDone = messages[3];

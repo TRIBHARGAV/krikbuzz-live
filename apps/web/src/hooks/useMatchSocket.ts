@@ -230,6 +230,7 @@ export function useMatchSocket({
             }
             break;
 
+          case 'ball':
           case 'ball_delivery':
             if (msg.matchId !== matchId) {
               break;
@@ -243,7 +244,14 @@ export function useMatchSocket({
             seenSeqsRef.current.add(msg.seq);
             lastSeqRef.current = msg.seq;
             setLastSeq(msg.seq);
-            onBallDeliveryRef.current?.(msg);
+            onBallDeliveryRef.current?.(
+              msg.type === 'ball'
+                ? ({
+                    ...msg,
+                    type: 'ball_delivery',
+                  } as WsBallDeliveryMessage)
+                : msg,
+            );
             break;
 
           case 'replay_complete':

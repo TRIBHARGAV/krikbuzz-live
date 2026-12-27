@@ -4,8 +4,10 @@ import { allowedOrigins, env } from './config/env';
 import { logger } from './config/logger';
 import { closeDbPool, isDatabaseConfigured } from './db/client';
 import {
-  generateAndPersistBallCommentary,
+  enqueueBallCommentary,
   setOnCommentaryGeneratedListener,
+  startCommentaryRetryWorker,
+  stopCommentaryRetryWorker,
 } from './ai/commentary.service';
 import { setOnChatMessageListener } from './services/chat.service';
 import { getMatchReplayDeliveries } from './services/deliveryReplay.service';
@@ -27,7 +29,7 @@ const wsHub = createWebSocketHub({
 // then kick off asynchronous AI ball commentary without blocking live delivery.
 demoBallSimulator.setOnDelivery((result) => {
   wsHub.broadcastBallDelivery(result);
-  void generateAndPersistBallCommentary(result);
+  enqueueBallCommentary(result);
 });
 
 // Broadcast AI commentary once persisted to ai_commentary.
@@ -77,7 +79,10 @@ function shutdown(signal: NodeJS.Signals): void {
         }
         void demoBallSimulator
           .stop()
-          .then(() => closeDbPool())
+          .then(() => {
+            stopCommentaryRetryWorker();
+            return closeDbPool();
+          })
           .then(() => {
             logger.info('HTTP server closed cleanly');
             process.exit(0);
@@ -122,6 +127,7 @@ server.listen(env.PORT, '0.0.0.0', () => {
     if (!isDatabaseConfigured()) {
       logger.warn('SIMULATOR_AUTO_START=true ignored because DATABASE_URL is not configured');
     } else {
+      startCommentaryRetryWorker('demo');
       void demoBallSimulator.start().catch((err) => {
         logger.error(
           { err: err instanceof Error ? err.message : err },

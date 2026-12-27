@@ -1,5 +1,9 @@
 import type { Request, Response } from 'express';
 import type { HealthResponse } from '@krikbuzz/shared';
+import {
+  getModerationProviderDiagnostics,
+  type ModerationProviderDiagnostics,
+} from '../ai/moderation.service';
 import { env } from '../config/env';
 import {
   demoBallSimulator,
@@ -9,6 +13,7 @@ import {
 export interface SimulatorHealthResponse {
   autoStartEnabled: boolean;
   simulator: BallSimulatorStatus;
+  moderation: ModerationProviderDiagnostics;
 }
 
 /**
@@ -28,5 +33,6 @@ export function getSimulatorHealth(
   res.status(200).json({
     autoStartEnabled: env.SIMULATOR_AUTO_START === 'true',
     simulator: demoBallSimulator.getStatus(),
+    moderation: getModerationProviderDiagnostics(),
   });
 }

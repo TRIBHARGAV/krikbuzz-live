@@ -424,6 +424,14 @@ export interface WsBallDeliveryMessage {
   innings: InningsScoringState;
 }
 
+export interface WsBallEventMessage {
+  type: 'ball';
+  matchId: string;
+  seq: number;
+  ball: BallRecord;
+  innings: InningsScoringState;
+}
+
 export interface WsReplayCompleteMessage {
   type: 'replay_complete';
   matchId: string;
@@ -500,6 +508,7 @@ export type WsServerMessage =
   | WsSubscribedMessage
   | WsUnsubscribedMessage
   | WsBallDeliveryMessage
+  | WsBallEventMessage
   | WsReplayCompleteMessage
   | WsMatchStatusMessage
   | WsPredictionOverScoredMessage

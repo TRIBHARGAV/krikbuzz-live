@@ -116,6 +116,19 @@ interface GroundedMatchContext {
   }>;
 }
 
+const UNSUPPORTED_MATCH_REFUSAL =
+  'Ask the Match only answers questions about persisted match data (score, wickets, overs, run rate, top batters/bowlers, and recent deliveries). That information is unavailable in the current match data.';
+
+function formatRecentDeliveryLine(
+  d: GroundedMatchContext['recentDeliveries'][number],
+): string {
+  const extraNote = d.extraType ? ` (${d.extraType})` : '';
+  const wicketNote = d.wicket
+    ? `, WICKET (${d.dismissedPlayer ?? d.striker})`
+    : '';
+  return `Over ${d.over} (seq #${d.seq}): ${d.bowler} to ${d.striker}, ${d.totalRuns} run(s)${extraNote}${wicketNote}`;
+}
+
 /**
  * Answers factual numerical and match-state questions strictly from persisted PostgreSQL
  * match context when Gemini is unavailable or in quota cooldown.
@@ -127,6 +140,18 @@ export function answerMatchQuestionFromDb(
 ): string | null {
   const q = rawQuestion.toLowerCase();
   const inn = context.currentInnings;
+
+  if (
+    /\b(recent\s*(deliveries|balls)|last\s*(few\s*)?(balls?|deliveries)|what\s+happened\s+recently|latest\s*(deliveries|balls?))\b/.test(
+      q,
+    )
+  ) {
+    const recentThree = context.recentDeliveries.slice(0, 3);
+    if (recentThree.length === 0) {
+      return 'No deliveries have been recorded yet in the current match data.';
+    }
+    return `Recent deliveries: ${recentThree.map(formatRecentDeliveryLine).join('; ')}.`;
+  }
 
   if (
     /\b(top\s*scorer|leading\s*scorer|most\s*runs|highest\s*scorer|who\s*scored\s*the\s*most)\b/.test(
@@ -166,16 +191,7 @@ export function answerMatchQuestionFromDb(
     return `${inn.battingTeam} have lost ${inn.wickets} wicket(s) in innings ${inn.inningsNumber} (${inn.totalRuns}/${inn.wickets} in ${inn.overs} overs).`;
   }
 
-  if (/\b(over|overs|ball|balls|last\s*delivery|latest\s*delivery|recent)\b/.test(q)) {
-    const latest = context.recentDeliveries[0];
-    if (
-      /\b(last\s*ball|last\s*delivery|latest\s*delivery|what\s*happened\s*last)\b/.test(
-        q,
-      ) &&
-      latest
-    ) {
-      return `Latest delivery (over ${latest.over}, seq #${latest.seq}): ${latest.bowler} to ${latest.striker}, ${latest.totalRuns} run(s)${latest.wicket ? `, WICKET (${latest.dismissedPlayer ?? latest.striker})` : ''}.`;
-    }
+  if (/\b(over|overs|ball|balls)\b/.test(q)) {
     if (inn) {
       return `Match is in innings ${inn.inningsNumber} at ${inn.overs} overs (${inn.legalBalls} legal balls bowled), score ${inn.totalRuns}/${inn.wickets}.`;
     }
@@ -288,14 +304,7 @@ export async function askTheMatch(
 
   if (isGeminiInCooldown('ask')) {
     const dbFallback = answerMatchQuestionFromDb(rawQuestion, groundedContext);
-    if (dbFallback) {
-      return { answer: dbFallback };
-    }
-    throw new AppError(
-      503,
-      'AI_SERVICE_UNAVAILABLE',
-      'Ask the Match is temporarily unavailable. Please try again shortly.',
-    );
+    return { answer: dbFallback ?? UNSUPPORTED_MATCH_REFUSAL };
   }
 
   const model = normalizeGeminiModel(
@@ -355,14 +364,7 @@ export async function askTheMatch(
         );
       }
       const dbFallback = answerMatchQuestionFromDb(rawQuestion, groundedContext);
-      if (dbFallback) {
-        return { answer: dbFallback };
-      }
-      throw new AppError(
-        503,
-        'AI_SERVICE_UNAVAILABLE',
-        'Ask the Match is temporarily unavailable. Please try again shortly.',
-      );
+      return { answer: dbFallback ?? UNSUPPORTED_MATCH_REFUSAL };
     }
 
     const payload = (await response.json()) as GeminiGenerateContentResponse;
@@ -408,14 +410,7 @@ export async function askTheMatch(
       'Gemini Ask the Match request failed',
     );
     const dbFallback = answerMatchQuestionFromDb(rawQuestion, groundedContext);
-    if (dbFallback) {
-      return { answer: dbFallback };
-    }
-    throw new AppError(
-      503,
-      'AI_SERVICE_UNAVAILABLE',
-      'Ask the Match is temporarily unavailable. Please try again shortly.',
-    );
+    return { answer: dbFallback ?? UNSUPPORTED_MATCH_REFUSAL };
   } finally {
     clearTimeout(timer);
   }
