@@ -1,531 +1,286 @@
-# Krikbuzz Live
+# KrikBuzz Live
 
-**Krikbuzz Live** is a mobile-first, real-time cricket match centre engineered to deliver low-latency ball-by-ball updates, live fan engagement, and AI-assisted match insights for large concurrent audiences.
+**KrikBuzz Live** is a mobile-first, real-time cricket match centre built with Next.js, Express, PostgreSQL (Supabase), WebSockets, and Google Gemini AI. It delivers low-latency ball-by-ball score updates, sequence-based reconnect replay, over predictions with a live leaderboard, AI-moderated fan chat, asynchronous AI ball commentary, interactive historical match replay, and grounded match Q&A.
 
-> **Current Stage:** **Module 08 — AI Ball Commentary, Ask the Match & AI Moderation** (Complete alongside Modules 01–07).
-> Redis Pub/Sub horizontal scaling, AI innings summaries, offline PWA scorecard, voice Q&A, and wicket push notifications are deferred to Modules 09+.
+- **Live Frontend:** https://web-iota-pied-56.vercel.app
+- **Live Backend API:** https://krikbuzz-live-55d1.onrender.com
+- **Repository:** https://github.com/TRIBHARGAV/krikbuzz-live
+- **Detailed Technical Design:** [ARCHITECTURE.md](./ARCHITECTURE.md)
 
 ---
 
 ## Table of Contents
 
-- [Project Overview](#project-overview)
-- [Problem Statement](#problem-statement)
-- [Current Implementation Status](#current-implementation-status)
+- [Features Implemented](#features-implemented)
 - [Technology Stack](#technology-stack)
-- [Folder Structure](#folder-structure)
-- [Prerequisites](#prerequisites)
-- [Installation Instructions](#installation-instructions)
-- [Supabase Setup & Environment Configuration](#supabase-setup--environment-configuration)
-- [Database Migrations & Seed Data](#database-migrations--seed-data)
-- [Database Schema & Key Constraints](#database-schema--key-constraints)
-- [Development Commands](#development-commands)
-- [Testing Instructions](#testing-instructions)
+- [Architecture Overview](#architecture-overview)
+- [Getting Started](#getting-started)
+- [Environment Variables](#environment-variables)
+- [Test Accounts](#test-accounts)
 - [API Documentation](#api-documentation)
-- [Feature Implementation Checklist](#feature-implementation-checklist)
-- [Deployment Plan](#deployment-plan)
-- [Test Logins](#test-logins)
-- [AI Usage Log](#ai-usage-log)
+- [AI Usage Disclosure](#ai-usage-disclosure)
+- [Testing and Verification](#testing-and-verification)
+- [Deployment](#deployment)
+- [Limitations](#limitations)
 
 ---
 
-## Project Overview
+## Features Implemented
 
-Krikbuzz Live is structured as a TypeScript monorepo using npm workspaces (`apps/web`, `apps/server`, and `packages/shared`). It separates the Next.js frontend shell from the Express + Node.js HTTP/WebSocket backend while sharing strongly typed domain and API contracts through `@krikbuzz/shared`.
-
-- **Module 01 (Foundation):** Strict TypeScript, Zod env validation, Express 5 API (`GET /api/health`), Next.js light-mode Match Centre shell, and Vitest + Supertest health tests.
-- **Module 02 (Database Architecture):** Resolved the Zod dependency vulnerability (`zod@^4.6.7`), added a `pg` PostgreSQL pool configured for Supabase (`apps/server/src/db/`), authored versioned SQL migrations (`database/migrations/001_initial_schema.sql`), added an idempotent demo seed (`database/seed.sql` + `apps/server/src/db/seed.ts`), and implemented parameterized repositories (`apps/server/src/repositories/`).
-
----
-
-## Problem Statement
-
-Live sports platforms face sudden traffic spikes during high-leverage moments (final overs, wickets, chases). Polling-heavy architectures waste bandwidth, drop updates during mobile network blips, and struggle to keep chat, predictions, and commentary synchronized across horizontally scaled API nodes.
-
-Krikbuzz Live is being built incrementally to solve this with:
-- Persistent PostgreSQL storage for matches, innings, monotonic ball sequences, predictions, moderated chat, and AI commentary.
-- Persistent WebSocket delivery paired with monotonic ball sequence numbers for missed-event replay.
-- Redis Pub/Sub fan-out across stateless API instances.
-- Decoupled background AI processing so commentary, moderation, and match Q&A never block the ball-delivery hot path.
-
----
-
-## Current Implementation Status
-
-**Implemented (Modules 01, 02 & 03):**
-- Monorepo setup with `npm` workspaces and shared `@krikbuzz/shared` domain/API contracts.
-- Express backend with separated `app.ts` and `server.ts` (graceful `SIGINT`/`SIGTERM` shutdown draining HTTP & PostgreSQL connections).
-- `GET /api/health` returning HTTP `200` and exact JSON `{"status":"ok"}`.
-- Next.js light-mode frontend shell (`:3000`) with development `/api/*` rewrite proxy to `:4000`, responsive header, live API connectivity indicator, loading skeleton, empty match state, and error/retry UI.
-- Secure Zod `4.6.7` environment validation (`DATABASE_URL`, `DATABASE_SSL`, `DB_POOL_MAX`, `JWT_SECRET`, `JWT_EXPIRES_IN`).
-- Supabase PostgreSQL schema (`001_initial_schema.sql`), idempotent demo seed (`database/seed.sql`), and parameterized repositories.
-- JWT Authentication (`POST /api/auth/signup`, `POST /api/auth/login`), `bcryptjs` password hashing, reusable `authenticate` and `requireRole` (`fan` / `admin`) middleware, and operator-only `auth:create-admin` bootstrap CLI.
-
-**Requires Upcoming Modules:**
-- Live simulator loop, WebSocket broadcasting, HTTP endpoints for match/predictions/chat, Redis Pub/Sub, Gemini AI workers, PWA offline cache, voice Q&A, and push notifications arrive in Modules 04+.
+| Feature | Status | Implementation Notes |
+| --- | --- | --- |
+| Fan registration & login | **Implemented** | `POST /api/auth/signup` and `POST /api/auth/login` with `bcryptjs` password hashing and JWT sessions. |
+| Fan / admin authorization | **Implemented** | Server-side `authenticate`, `requireFan`, and `requireAdmin` middleware; admins provisioned via CLI (`npm run auth:create-admin`). |
+| Live cricket scoreboard | **Implemented** | Real-time runs, wickets, overs (legal balls only), current run rate (CRR), batting/bowling stats, and recent deliveries. |
+| Persistent ball-by-ball storage | **Implemented** | Transactional PostgreSQL writes (`SELECT ... FOR UPDATE`), monotonic `seq` per match, and `idempotency_key` deduplication. |
+| Continuous demo match simulator | **Implemented** | Always-live `demo` match loop with PostgreSQL advisory locking (`pg_try_advisory_lock`) and match-cycle isolation (`cycle_id`). |
+| Sequence-based event recovery | **Implemented** | `GET /api/matches/:id/balls?since=<seq>` and WebSocket `subscribe` (`lastSeq`) / `?since=<seq>` replay in ascending `seq` order. |
+| WebSocket live broadcasting | **Implemented** | Native `ws` hub on `/ws` with match rooms, Origin allowlist validation, 30s heartbeat, and automatic reconnect with backoff + jitter. |
+| Interactive historical match replay | **Implemented** | `GET /api/matches/:id/replay` and `MatchReplayCard` with Play/Pause, step controls, `1x`/`2x`/`4x` speed, and cycle/innings selection. |
+| Over predictions & scoring | **Implemented** | `0-5`, `6-10`, `11+` run buckets, locked once the first ball of the over is bowled; idempotent settlement (`10` / `3` / `0` pts). |
+| Live leaderboard | **Implemented** | Ranked match leaderboard (`GET /api/matches/:id/leaderboard`) with deterministic tie-breaking and `prediction_over_scored` WS updates. |
+| Fan chat | **Implemented** | Cursor-paginated approved chat history (`GET /api/chat/:matchId/messages`) and real-time `chat_message` WebSocket broadcasts. |
+| Rate limiting & AI moderation | **Implemented** | Fixed-window rate limiters (e.g., 5 chat messages / 10s) and fail-closed AI moderation before persistence/broadcast (`422` rejected, `503` outage). |
+| AI ball commentary | **Implemented** | Non-blocking Gemini commentary persisted in `ai_commentary` (1 per `match_id, ball_seq`) with a durable DB retry worker and WS broadcast. |
+| Ask the Match | **Implemented** | `POST /api/matches/:id/ask` grounded in PostgreSQL scoreboard, player stats, and recent deliveries, with deterministic fallback and refusal of unsupported questions. |
+| Responsive frontend | **Implemented** | Mobile-first Next.js App Router UI with Tailwind CSS v4, lazy-loaded secondary panels, and explicit API/WS status indicators. |
+| Redis horizontal WebSocket fan-out | **Planned** | `REDIS_URL` is reserved in environment config, but multi-instance Redis Pub/Sub fan-out is not yet implemented. |
 
 ---
 
 ## Technology Stack
 
-### Frontend (`apps/web`)
-- **Next.js 16** (App Router) & **React 19**
-- **TypeScript** (`strict: true`)
-- **Tailwind CSS v4**
-- **shadcn/ui** component primitives (`Button`, `Badge`, `Card`, `Skeleton`)
-- **Lucide React** icons
+Versions verified from workspace `package.json` files:
 
-### Backend (`apps/server`)
-- **Node.js** & **Express.js v5**
-- **TypeScript** (`strict: true`)
-- **pg** (`node-postgres`) for Supabase PostgreSQL pooling, transactions, and parameterized SQL
-- **ws** (installed and reserved for WebSocket upgrade handling in future modules)
-- **Zod v4** (`^4.6.7`) for environment validation
-- **Helmet** & **CORS** (explicit origin allowlist)
-- **dotenv** & **Pino** (`pino-pretty` in development)
-
-### Shared & Tooling
-- **npm workspaces** with a single root `package-lock.json`
-- **@krikbuzz/shared** private workspace package
-- **concurrently**, **Vitest**, **Supertest**, and **ESLint**
-
----
-
-## Folder Structure
-
-```text
-krikbuzz-live/
-├── apps/
-│   ├── web/
-│   │   ├── public/
-│   │   └── src/
-│   │       ├── app/
-│   │       ├── components/
-│   │       │   └── ui/
-│   │       ├── hooks/
-│   │       ├── lib/
-│   │       └── types/
-│   └── server/
-│       ├── src/
-│       │   ├── ai/
-│       │   ├── config/
-│       │   ├── controllers/
-│       │   ├── db/
-│       │   │   ├── client.ts
-│       │   │   ├── errors.ts
-│       │   │   ├── migrate.ts
-│       │   │   └── seed.ts
-│       │   ├── middleware/
-│       │   ├── repositories/
-│       │   │   ├── aiCommentary.repository.ts
-│       │   │   ├── balls.repository.ts
-│       │   │   ├── chat.repository.ts
-│       │   │   ├── index.ts
-│       │   │   ├── innings.repository.ts
-│       │   │   ├── matches.repository.ts
-│       │   │   ├── predictions.repository.ts
-│       │   │   └── users.repository.ts
-│       │   ├── routes/
-│       │   ├── services/
-│       │   ├── simulator/
-│       │   ├── utils/
-│       │   ├── websocket/
-│       │   ├── app.ts
-│       │   └── server.ts
-│       └── tests/
-├── packages/
-│   └── shared/
-│       └── src/
-├── database/
-│   ├── migrations/
-│   │   └── 001_initial_schema.sql
-│   └── seed.sql
-├── docs/
-├── tests/
-│   └── load/
-├── .env.example
-├── .gitignore
-├── ARCHITECTURE.md
-├── package.json
-└── README.md
-```
-
----
-
-## Prerequisites
-
-- **Node.js**: `>= 20.0.0` (verified on `v24.22.0`)
-- **npm**: `>= 10.0.0` (verified on `11.19.1`)
-- **Supabase account** (free tier works) for live PostgreSQL persistence
-
----
-
-## Installation Instructions
-
-1. Enter the project directory:
-   ```bash
-   cd krikbuzz-live
-   ```
-2. Install all workspace dependencies from the repository root:
-   ```bash
-   npm install
-   ```
-
----
-
-## Supabase Setup & Environment Configuration
-
-1. **Create a Supabase Project:**
-   - Sign in to [supabase.com](https://supabase.com) and click **New Project**.
-   - Choose an organization, project name (e.g., `krikbuzz-live`), strong database password, and closest region.
-   - Wait for PostgreSQL provisioning to finish.
-
-2. **Obtain the PostgreSQL Connection String (`DATABASE_URL`):**
-   - In the Supabase Dashboard, click **Connect** (top bar) or navigate to **Project Settings -> Database -> Connection string**.
-   - Select **URI** (for IPv4 networks, prefer the **Session pooler** URI on port `5432`, e.g. `postgresql://postgres.<project-ref>:[YOUR-PASSWORD]@aws-0-<region>.pooler.supabase.com:5432/postgres`; or use the **Direct connection** URI if your environment supports IPv6).
-   - Replace `[YOUR-PASSWORD]` with your database password (URL-encode special characters in the password if needed).
-
-3. **Create your root `.env` file:**
-   ```bash
-   cp .env.example .env
-   ```
-   Update `.env` with your real `DATABASE_URL` and a strong `JWT_SECRET` (at least 32 random characters in production):
-   ```env
-   NODE_ENV=development
-   PORT=4000
-   CLIENT_URL=http://localhost:3000
-   DATABASE_URL=postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres
-   DATABASE_SSL=auto
-   DB_POOL_MAX=10
-   JWT_SECRET=replace-with-a-long-random-secret-at-least-32-chars
-   JWT_EXPIRES_IN=7d
-   ```
-
-> **Security Rules:**
-> - Never commit `.env` (it is ignored by `.gitignore`).
-> - Never place `DATABASE_URL`, `JWT_SECRET`, or any Supabase service-role key in `apps/web` or `NEXT_PUBLIC_*` environment variables.
-> - `JWT_SECRET` is mandatory in `production` (startup fails fast if missing or `< 32` characters) and required by all auth endpoints/middleware (returning `503 AUTH_NOT_CONFIGURED` if unset, never falling back to a hardcoded secret).
-
----
-
-## Database Migrations & Seed Data
-
-Once `DATABASE_URL` is set in root `.env`:
-
-1. **Run migrations:**
-   ```bash
-   npm run db:migrate
-   ```
-   This creates `schema_migrations` if needed and executes `database/migrations/001_initial_schema.sql` inside a transaction (already-applied files are skipped idempotently).
-
-2. **Seed demo match data:**
-   ```bash
-   npm run db:seed
-   ```
-   This executes `database/seed.sql` inside a transaction to insert:
-   - The `demo` match (`id = 'demo'`, `status = 'scheduled'`, `current_innings = 1`).
-   - Initial `innings` rows `1` and `2` (`total_runs = 0`, `wickets = 0`, `legal_balls = 0`).
-   - 12 fictional demo players across `Metro Strikers` and `Coastal Titans`.
-   - Running `npm run db:seed` multiple times is safe (`ON CONFLICT ... DO NOTHING`) and creates zero duplicates.
-
-*(Alternative: You can also paste `database/migrations/001_initial_schema.sql` followed by `database/seed.sql` into the Supabase Dashboard **SQL Editor**.)*
-
----
-
-## Database Schema & Key Constraints
-
-| Table | Purpose | Key Constraints & Indexes |
+| Layer | Technologies & Versions | Workspace |
 | --- | --- | --- |
-| `users` | Fan and admin accounts (`role`: `'fan' \| 'admin'`) | `UNIQUE (email)`, `updated_at` trigger |
-| `matches` | Match state with stable `'demo'` ID | `PRIMARY KEY (id TEXT)`, `status` check, `updated_at` trigger |
-| `players` | Fictional/match roster players | `UNIQUE (name, team)`, `idx_players_team` |
-| `innings` | Per-innings score, wickets, and legal balls | `FK match_id`, `UNIQUE (match_id, innings_number)`, `idx_innings_match_id` |
-| `balls` | Permanent ball-by-ball ledger | `UNIQUE (match_id, seq)`, wide/no-ball `is_legal_delivery = FALSE` check, `idx_balls_match_id`, `idx_balls_innings_id`, `idx_balls_seq`, `idx_balls_match_seq` |
-| `predictions` | Fan over predictions (`'0-5'`, `'6-10'`, `'11+'`, `status`: `'pending' \| 'scored'`, `scored_at`) | `UNIQUE (match_id, user_id, innings_number, over_number)`, indexes on `(match_id, innings_number, over_number)`, `(match_id, user_id)`, and `(match_id, innings_number, over_number, status)` |
-| `chat_messages` | Match fan chat + moderation status | `FK match_id`, `FK user_id`, `idx_chat_messages_match_created` |
-| `ai_commentary` | Stored AI commentary per delivery | `UNIQUE (match_id, ball_seq)`, composite `FK (match_id, ball_seq) -> balls(match_id, seq)` |
-
-### Monotonic Sequence Numbers Across Simulator Loops
-
-- `balls.seq` is an integer that increases strictly monotonically per `match_id` and is protected by `UNIQUE (match_id, seq)`.
-- When the future demo simulator finishes a match loop and starts a fresh cycle, it **never resets `seq` to `1`**; instead, it queries `getLatestBallSeq('demo')` (`MAX(seq)`) and continues from `maxSeq + 1` (while resetting match/innings counters cleanly if needed).
-- This guarantees historical ball records remain preserved, `seq > lastSeq` WebSocket replay never collides across cycles, and `ai_commentary` retains unique `(match_id, ball_seq)` keys.
+| Frontend | Next.js `16.5.3`, React `19.3.1`, TypeScript `^5.9.3`, Tailwind CSS `^4.3.5`, Lucide React `^1.96.0` | `apps/web` (`@krikbuzz/web`) |
+| Backend | Node.js `>=20.0.0`, Express `^5.3.0`, `ws` `^8.23.4`, Zod `^4.6.7`, Helmet `^9.0.0`, Pino `^10.4.0` | `apps/server` (`@krikbuzz/server`) |
+| Auth & Security | `bcryptjs` `^3.0.3`, `jsonwebtoken` `^9.0.3`, `cors` `^2.8.6` | `apps/server` |
+| Database | PostgreSQL (`pg` `^8.23.1`) hosted on Supabase | `database/`, `apps/server/src/db/` |
+| Shared Contracts | TypeScript `^5.9.3` (API DTOs, cricket domain types, WebSocket discriminated unions) | `packages/shared` (`@krikbuzz/shared`) |
+| Testing | Vitest `^5.1.2`, Supertest `^7.3.2`, Testing Library / jsdom | `apps/server/tests/`, `apps/web/tests/` |
 
 ---
 
-## Development Commands
+## Architecture Overview
 
-Run all commands from the repository root:
+KrikBuzz Live is an npm-workspaces monorepo separating the Next.js frontend (`apps/web`), Express + WebSocket backend (`apps/server`), shared TypeScript contracts (`packages/shared`), and SQL migrations/seed (`database/`).
 
-| Command | Description |
-| --- | --- |
-| `npm run dev` | Starts both Next.js (`:3000`) and Express (`:4000`) concurrently |
-| `npm run dev:web` | Starts only the Next.js frontend dev server on port `3000` |
-| `npm run dev:server` | Starts only the Express API dev server on port `4000` |
-| `npm run db:migrate` | Applies pending SQL migrations in `database/migrations/` |
-| `npm run db:seed` | Seeds the `demo` match, initial innings, and sample players idempotently |
-| `npm run auth:create-admin` | Creates an `admin` account via explicit `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME` env vars |
-| `npm run build` | Builds `@krikbuzz/shared`, `@krikbuzz/server`, and `@krikbuzz/web` in dependency order |
-| `npm run start` | Runs compiled production builds for web (`:3000`) and server (`:4000`) |
-| `npm run typecheck` | Runs `tsc --noEmit` across all workspaces |
-| `npm run lint` | Runs ESLint across all workspaces |
-| `npm run test` | Runs backend Vitest suite (unit tests + conditional Supabase integration tests) |
+In production, the frontend is hosted on **Vercel**, the persistent Node.js HTTP/WebSocket server runs on **Render**, and state is stored in **Supabase PostgreSQL**.
+
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams, database ERDs, WebSocket replay handshakes, cricket scoring rules, AI pipelines, and trade-offs.
 
 ---
 
-## Testing Instructions
+## Getting Started
 
-Run the automated backend test suite from the root directory:
+### Prerequisites
+
+- **Node.js** `>= 20.0.0` and **npm** `>= 10.0.0`
+- **PostgreSQL** (Supabase project or local PostgreSQL instance)
+- Optional: **Google Gemini API key** (`GEMINI_API_KEY`) for AI commentary, moderation, and Ask the Match
+
+### 1. Install Dependencies
 
 ```bash
-npm run test
+git clone https://github.com/TRIBHARGAV/krikbuzz-live.git
+cd krikbuzz-live
+npm install
 ```
 
-- **Always-run tests (no external credentials required):**
-  - `tests/health.test.ts`: Module 01 HTTP health, 404, malformed JSON, and secret/stack non-leakage checks.
-  - `tests/database.unit.test.ts`: Zod env & `DATABASE_URL` validation, SSL resolution, missing-DB guardrails, SQL schema & seed contract assertions, seed transaction idempotency, repository parameterized queries, wide/no-ball legal delivery invariants, and PostgreSQL `23505` unique constraint error mapping.
-- **Live Supabase integration tests (`tests/database.integration.test.ts`):**
-  - Automatically skipped (`describe.skipIf(!isDatabaseConfigured())`) when `DATABASE_URL` is unset so test runs never fake passing DB checks.
-  - Runs automatically once `DATABASE_URL` is configured in `.env`.
+### 2. Configure Environment
+
+Copy the root template to `.env` (and optionally `apps/web/.env.example` to `apps/web/.env.local`):
+
+```bash
+cp .env.example .env
+```
+
+Set `DATABASE_URL` and `JWT_SECRET` in `.env` (see [Environment Variables](#environment-variables)).
+
+### 3. Run Database Migrations & Seed Demo Data
+
+```bash
+npm run db:migrate
+npm run db:seed
+```
+
+- `db:migrate` applies `database/migrations/001_initial_schema.sql` through `005_match_cycles.sql` idempotently and records them in `schema_migrations`.
+- `db:seed` idempotently inserts the `demo` match, cycle `1` innings (`Metro Strikers` vs `Coastal Titans`), and 12 demo players.
+
+### 4. Start Development Servers
+
+```bash
+npm run dev
+```
+
+This starts:
+- Next.js frontend on `http://localhost:3000` (with `/api/*` rewrite proxy to `API_PROXY_TARGET`, defaulting to `http://localhost:4000`)
+- Express + WebSocket backend on `http://localhost:4000` (`/api/*` and `/ws`)
+
+To run workspaces individually:
+
+```bash
+npm run dev:server
+npm run dev:web
+```
+
+### 5. Build for Production
+
+```bash
+npm run build
+```
+
+---
+
+## Environment Variables
+
+### Backend & Root (`.env.example`)
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `NODE_ENV` | No | `development` | `development`, `test`, or `production`. |
+| `PORT` | No | `4000` | Port for the Express HTTP and WebSocket server (`0.0.0.0`). |
+| `CLIENT_URL` | No | `http://localhost:3000` | Comma-separated allowed CORS and WebSocket `Origin` URLs. |
+| `DATABASE_URL` | Yes (DB ops) | — | PostgreSQL connection string (`postgres://` or `postgresql://`). |
+| `DATABASE_SSL` | No | `auto` | `auto` (disabled for localhost, `{ rejectUnauthorized: false }` for remote), `true`, or `false`. |
+| `DB_POOL_MAX` | No | `10` | Maximum `pg` connection pool size (`1`–`50`). |
+| `JWT_SECRET` | Yes (Auth / Prod) | — | Signing secret for JWTs (minimum 32 chars required in `production`). |
+| `JWT_EXPIRES_IN` | No | `7d` | JWT expiration duration (e.g., `15m`, `1h`, `7d`). |
+| `SIMULATOR_AUTO_START` | No | `false` | Set `'true'` on a persistent worker to run the continuous `demo` match simulator. |
+| `SIMULATOR_INTERVAL_MS` | No | `3000` | Simulator delivery interval in milliseconds (`100`–`60000`). |
+| `SIMULATOR_MAX_OVERS` | No | `20` | Overs per innings before innings/match transition (`1`–`50`). |
+| `REDIS_URL` | No | — | Reserved for future horizontal WebSocket fan-out (not currently wired). |
+| `GEMINI_API_KEY` | No (AI features) | — | Server-only Google Gemini API key. Never exposed to the frontend. |
+| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model name for commentary, moderation, and Q&A. |
+| `GEMINI_MODERATION_TIMEOUT_MS` | No | `5000` | Moderation request timeout in milliseconds (`500`–`30000`). |
+| `MODERATION_FALLBACK_URL` | No | — | Optional OpenAI-compatible chat-completions endpoint used when Gemini moderation is unavailable. |
+| `MODERATION_FALLBACK_API_KEY` | No | — | Server-only bearer key for the optional fallback moderation provider. |
+| `MODERATION_FALLBACK_MODEL` | No | `llama-3.1-8b-instant` | Model identifier for the optional fallback moderation provider. |
+
+### Frontend (`apps/web/.env.example`)
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `NEXT_PUBLIC_API_URL` | Prod (Vercel) | — | Public HTTPS base URL of the Express backend (e.g. `https://krikbuzz-live-55d1.onrender.com`). |
+| `NEXT_PUBLIC_WS_URL` | Prod (Vercel) | — | Public WSS URL of the WebSocket endpoint (e.g. `wss://krikbuzz-live-55d1.onrender.com/ws`). |
+| `API_PROXY_TARGET` | No | `http://localhost:4000` | Server-side Next.js rewrite target for relative `/api/*` requests. |
+
+### Test Isolation
+
+When `NODE_ENV=test`, [apps/server/src/config/env.ts](./apps/server/src/config/env.ts) loads `.env.test.local` / `.env.test` first and prefers `TEST_DATABASE_URL` over `DATABASE_URL`. Destructive backend integration tests require a local PostgreSQL host (`localhost`, `127.0.0.1`, or `::1`) so they never mutate a remote production database.
+
+---
+
+## Test Accounts
+
+No hardcoded default passwords or pre-seeded demo user accounts are shipped in the repository.
+
+- **Fan accounts:** Create via the UI at `/signup` or `POST /api/auth/signup`. Signup always assigns `role: "fan"`.
+- **Admin accounts:** Provisioned exclusively via the operator CLI (never over HTTP):
+
+```bash
+ADMIN_EMAIL="admin@example.com" \
+ADMIN_PASSWORD="StrongAdminPassword123!" \
+ADMIN_NAME="Match Operator" \
+npm run auth:create-admin
+```
 
 ---
 
 ## API Documentation
 
-### `GET /api/health`
+### REST Endpoints (`/api/*`)
 
-Checks API server availability.
+| Method & Path | Auth | Rate Limit | Description |
+| --- | --- | --- | --- |
+| `GET /api/health` | Public | — | Returns `200` `{"status":"ok"}`. |
+| `GET /api/health/simulator` | Public | — | Non-sensitive simulator, advisory lock, and moderation provider diagnostics. |
+| `POST /api/auth/signup` | Public | 20 / 15m (IP) | Register a fan account (`name`, `email`, `password`). Returns `201` + JWT. |
+| `POST /api/auth/login` | Public | 30 / 15m (IP) | Authenticate user. Returns `200` + JWT. |
+| `GET /api/matches` | Public | — | List all matches with current status and innings summary. |
+| `GET /api/matches/:id` | Public | — | Match details and innings metadata (`404` if missing). |
+| `GET /api/matches/:id/balls?since=<seq>` | Public | — | Deliveries for `:id` with `seq > since` in ascending order (`{"balls":[...]}`). |
+| `GET /api/matches/:id/scorecard` | Public | — | Active-cycle scoreboard, innings summaries, batting/bowling cards, and recent balls. |
+| `GET /api/matches/:id/players` | Public | — | Match squads with persisted active-cycle batting and bowling statistics. |
+| `GET /api/matches/:id/replay` | Public | — | Historical persisted deliveries grouped by cycle and innings for replay. |
+| `GET /api/matches/:id/leaderboard` | Public | — | Paginated match prediction leaderboard (`rank`, `totalPoints`, `scoredCount`). |
+| `POST /api/matches/:id/predictions` | Fan JWT | 30 / 1m (User) | Submit over prediction (`inningsNumber`, `overNumber`, `bucket`). |
+| `POST /api/predictions` | Fan JWT | 30 / 1m (User) | Alternate prediction submission route accepting `matchId` in body. |
+| `GET /api/predictions/me` | Fan JWT | — | Current user's predictions (`?matchId=` optional). |
+| `GET /api/predictions/:matchId/over/:inningsNumber/:overNumber` | Public | — | Predictions for a specific over. |
+| `GET /api/predictions/:matchId/stats` | Public | — | Aggregate bucket counts for a match/over. |
+| `POST /api/predictions/:matchId/score` | Admin JWT | — | Settle pending predictions for a completed over. |
+| `GET /api/matches/:id/chat` | Public | — | Alias for cursor-paginated approved chat messages (`?limit=&before=`). |
+| `POST /api/matches/:id/chat` | Fan JWT | 5 / 10s (User) | Submit chat message; moderated synchronously before persistence (`201`, `422`, `503`). |
+| `GET /api/chat/:matchId/messages` | Public | — | Cursor-paginated approved chat messages (`moderation_status = 'approved'`). |
+| `POST /api/chat/:matchId/messages` | Fan JWT | 5 / 10s (User) | Submit chat message (canonical chat route). |
+| `GET /api/chat/:matchId/stats` | Public | — | Match chat counts (`approvedCount`, `totalCount`, `uniqueParticipants`). |
+| `POST /api/matches/:id/ask` | Fan JWT | 15 / 1m (User) | Grounded Q&A over current match statistics (`{"answer":"..."}`). |
+| `POST /api/matches/:id/simulate` | Admin JWT | — | Admin-only simulation action (`tick`, `start`, `stop`). |
 
-- **URL:** `/api/health` (`http://localhost:4000/api/health` or `http://localhost:3000/api/health`)
-- **Status:** `200 OK`
-- **Response Body:**
-  ```json
-  {
-    "status": "ok"
-  }
-  ```
+### WebSocket Protocol (`/ws`)
 
-### `POST /api/auth/signup`
+- **Connect:** `ws(s)://<host>/ws` (optional `?matchId=<id>&since=<seq>` auto-subscribes on connect).
+- **Client messages (Zod-validated):**
+  - `subscribe` (`matchId`, optional `lastSeq`)
+  - `unsubscribe` (`matchId`)
+  - `ping` (optional `clientTime`)
+- **Server messages:** `connected`, `subscribed`, `ball_delivery`, `ball_commentary`, `replay_complete`, `match_status`, `prediction_over_scored`, `chat_message`, `pong`, `error`.
 
-Registers a new public user account (always assigned the `fan` role regardless of request body).
+---
 
-- **Request Body:**
-  ```json
-  {
-    "email": "fan@example.com",
-    "password": "SecurePassword123!",
-    "name": "Cricket Fan"
-  }
-  ```
-- **Responses:**
-  - `201 Created`:
-    ```json
-    {
-      "token": "<JWT_TOKEN>",
-      "user": {
-        "id": "<UUID>",
-        "email": "fan@example.com",
-        "name": "Cricket Fan",
-        "role": "fan"
-      }
-    }
-    ```
-  - `400 Bad Request` (`VALIDATION_ERROR`) for invalid email, short password (`< 8`), or invalid name.
-  - `409 Conflict` (`DUPLICATE_EMAIL`) if the email is already registered.
+## AI Usage Disclosure
 
-### `POST /api/auth/login`
+Google Gemini (`@google/genai` REST API via `fetch` in `apps/server/src/ai/`) is used in three places, strictly server-side:
 
-Authenticates an existing user and returns a signed HS256 JWT.
+1. **AI Ball Commentary (`commentary.service.ts`):** Generates a single-line commentary note from the committed ball payload and match context. Runs asynchronously after PostgreSQL commit so it never delays ball persistence or WebSocket delivery. Failed balls are recovered by a background DB retry worker (`recoverMissingBallCommentary`).
+2. **Chat Moderation (`moderation.service.ts`):** Evaluates fan chat messages before public visibility or WebSocket broadcast. **Fail-closed:** if Gemini (and any configured fallback provider) is unavailable or times out, the API returns HTTP `503 MODERATION_UNAVAILABLE` and never approves unmoderated messages. Disallowed messages return HTTP `422 CHAT_MESSAGE_REJECTED`.
+3. **Ask the Match (`askMatch.service.ts`):** Answers fan questions using only PostgreSQL scoreboard, player stats, and recent deliveries wrapped in `<GROUNDED_MATCH_DATA>` delimiters. Unsupported questions (e.g. weather, external career stats) are refused, and deterministic PostgreSQL fallback answers handle common queries (top scorer, score, CRR, recent balls) if Gemini quota is exhausted.
 
-- **Request Body:**
-  ```json
-  {
-    "email": "fan@example.com",
-    "password": "SecurePassword123!"
-  }
-  ```
-- **Responses:**
-  - `200 OK`: Same `{ "token", "user" }` contract as signup.
-  - `401 Unauthorized` (`INVALID_CREDENTIALS`): Returned uniformly for unknown email or incorrect password.
+All scores, overs, wickets, run rates, prediction points, and leaderboard ranks are computed **deterministically** from PostgreSQL records without AI involvement.
 
-### JWT Authentication Flow & Role-Based Authorization
+---
 
-1. Client includes the signed token on protected requests:
-   ```http
-   Authorization: Bearer <JWT_TOKEN>
-   ```
-2. `authenticate` (`apps/server/src/middleware/auth.ts`) verifies the JWT signature and expiration using `JWT_SECRET`, extracts `{ sub, role }`, and populates `req.user = { id, role }`. Missing, invalid, or expired tokens return `401`.
-3. `requireRole(...allowedRoles)` enforces RBAC (`401` if unauthenticated, `403` if authenticated without permission):
-   - `requireFan` (`fan` or `admin`): Used by `POST /api/predictions` and `GET /api/predictions/me` (and prepared for fan chat submission).
-   - `requireAdmin` (`admin` only): Used by `POST /api/predictions/:matchId/score` (and prepared for match simulator controls).
+## Testing and Verification
 
-### Over-by-Over Prediction API & Scoring Rules (Module 06, Stage 6.1)
-
-- **Endpoints:**
-  - `POST /api/predictions` (`authenticate`, `requireFan`): Submit `{ matchId, inningsNumber, overNumber, bucket }` (`'0-5'`, `'6-10'`, `'11+'`). Locked once the over starts (`409 OVER_LOCKED`) and restricted to one prediction per `(match_id, user_id, innings_number, over_number)` (`409 DUPLICATE_PREDICTION`).
-  - `GET /api/predictions/me?matchId=<id>` (`authenticate`, `requireFan`): Authenticated user's prediction history for a match.
-  - `GET /api/predictions/:matchId/over/:inningsNumber/:overNumber`: Predictions submitted for a specific match over.
-  - `GET /api/predictions/:matchId/stats`: Aggregate prediction counts by bucket, pending/scored counts, and total points awarded.
-  - `GET /api/predictions/:matchId/leaderboard?limit=50&offset=0`: Paginated match leaderboard (`limit` 1–100, `offset` >= 0) with deterministic tie-breaking (`total_points DESC`, `scored_predictions_count DESC`, earliest prediction `MIN(created_at) ASC`, `user_id ASC`) exposing only safe public fields (`rank`, `userId`, `name`, `totalPoints`, `predictionsCount`, `scoredPredictionsCount`).
-  - `POST /api/predictions/:matchId/score` (`authenticate`, `requireAdmin`): Score a completed over from persisted `balls` data (also triggered automatically by `BallSimulator` on over completion). Emits `prediction_over_scored` to the `/ws` match room once and only once after transaction commit when `scoredCount > 0`.
-- **Scoring Specification:**
-  - Actual over runs (`SUM(total_runs)` from `balls`): `0–5` -> `'0-5'`, `6–10` -> `'6-10'`, `11+` -> `'11+'`.
-  - **Exact match:** `10` points.
-  - **Adjacent bucket** (`'0-5'` ↔ `'6-10'`, `'6-10'` ↔ `'11+'`): `3` points.
-  - **Non-adjacent:** `0` points.
-  - Scoring updates only rows with `status = 'pending'` inside a `SELECT ... FOR UPDATE` transaction, guaranteeing points can never be awarded twice.
-
-### Secure Admin Bootstrap (Operator-Only)
-
-Public signup never grants `admin` privileges and no default admin password exists. To create the initial admin safely from a trusted terminal with `DATABASE_URL` configured:
+### Run Tests
 
 ```bash
-ADMIN_EMAIL="admin@krikbuzz.example" \
-ADMIN_PASSWORD="ReplaceWithStrongPassword12PlusChars!" \
-ADMIN_NAME="Match Admin" \
-npm run auth:create-admin
+# Backend unit + integration tests (isolated local PostgreSQL required for integration suites)
+TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:5432/krikbuzz_test" \
+  npm --workspace=@krikbuzz/server exec vitest -- run --no-file-parallelism
+
+# Frontend unit tests
+npm test --workspace=@krikbuzz/web
+
+# Typecheck, lint, and production build across all workspaces
+npm run typecheck
+npm run lint
+npm run build
 ```
 
-*(Pass `ADMIN_ALLOW_PROMOTE=true` only if intentionally promoting an existing user and rotating their password.)*
+### Latest Verified Results
 
-### Standard Error Response Format
-
-```json
-{
-  "error": {
-    "code": "NOT_FOUND",
-    "message": "Cannot GET /api/unknown"
-  }
-}
-```
+- **Backend (`@krikbuzz/server` against `krikbuzz_test`):** **35/35** test files passed, **145/145** tests passed, **0** skipped, **0** failed.
+- **Frontend (`@krikbuzz/web`):** **6/6** test files passed, **30/30** tests passed, **0** failed.
+- **Typecheck / Lint / Production Build:** **PASS** across `@krikbuzz/shared`, `@krikbuzz/server`, and `@krikbuzz/web`.
 
 ---
 
-## Feature Implementation Checklist
+## Deployment
 
-### Foundation, Database & Auth (Modules 01–03)
-- [x] Monorepo workspaces (`apps/web`, `apps/server`, `packages/shared`)
-- [x] Strict TypeScript, ESLint, and Zod `4.6.7` environment validation
-- [x] Express application shell with Helmet, CORS, Pino logging, 404/error handlers, and graceful shutdown
-- [x] `GET /api/health` endpoint (`{"status":"ok"}`)
-- [x] Next.js light-mode Match Centre UI shell with dynamic API health status, loading skeleton, empty match state, and retry action
-- [x] Supabase PostgreSQL pool, transaction helper, and explicit unconfigured-DB guardrails
-- [x] SQL migrations (`001_initial_schema.sql`) for all 8 tables, constraints, and indexes
-- [x] Idempotent demo seed (`seed.sql` + `seed.ts`)
-- [x] Parameterized backend repositories (`users`, `matches`, `innings`, `balls`, `predictions`, `chat`, `ai_commentary`)
-- [x] Authentication (`POST /api/auth/signup`, `POST /api/auth/login`), `bcryptjs` hashing, HS256 JWT middleware, `fan`/`admin` RBAC guards, and `auth:create-admin` bootstrap CLI
-- [x] Cricket scoring engine, transactional delivery persistence (`002_delivery_idempotency.sql`), always-live `demo` simulator, and match/scorecard/balls/players read APIs
-- [x] WebSocket hub (`/ws`), Zod client message validation, post-commit `ball_delivery` broadcasting, and gap-free `lastSeq` replay handover (`replay_complete`)
-- [x] Frontend `useMatchSocket` hook (`lastSeq` recovery, exponential backoff + jitter, offline/online handling) and Live Match Centre scoreboard, ball-by-ball feed, and persisted player stats UI
-- [x] Unit, live Supabase integration, and E2E tests across Modules 01–05 (including `module05.e2e.integration.test.ts` and frontend `matchCentre.unit.test.tsx`)
+KrikBuzz Live uses a three-service production topology:
 
-### Product Roadmap (Upcoming Modules)
-- [x] 1. Authentication with fan and admin roles (Backend API, JWT & RBAC, and frontend `/login` + `/signup` session UI complete)
-- [x] 2. Live cricket scoreboard (REST scorecard/players + live WebSocket updates)
-- [x] 3. Continuous ball-by-ball simulator
-- [x] 4. WebSocket-based real-time broadcasting
-- [x] 5. Sequence-based missed-ball recovery
-- [x] 6. Over-by-over predictions (Backend API, locking, idempotent scoring, and frontend prediction + My Predictions UI complete)
-- [x] 7. Live leaderboard (Backend ranked/paginated API, `prediction_over_scored` WS event, and frontend paginated leaderboard UI complete)
-- [x] 8. Real-time fan chat (Cursor-paginated REST history, `chat_message` WS broadcast, and `FanChatCard` UI complete)
-- [x] 9. AI chat moderation (Fail-closed Gemini moderation returning `422` on rejection and `503` on outage complete)
-- [x] 10. AI-generated ball commentary (Async post-commit Gemini commentary saved idempotently to `ai_commentary` + `ball_commentary` WS broadcast)
-- [x] 11. Grounded AI match question answering (`POST /api/matches/:id/ask` + `AskMatchCard` UI grounded in PostgreSQL stats)
-- [ ] 12. Redis Pub/Sub for horizontal scaling
-- [ ] 13. AI innings summaries
-- [ ] 14. Offline PWA scorecard
-- [ ] 15. Voice-based match questions
-- [ ] 16. Wicket push notifications
+1. **Frontend (Vercel):** Deploys `apps/web` (`https://web-iota-pied-56.vercel.app`). Requires `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL` set in Vercel **Production** environment variables before build.
+2. **Backend (Render):** Persistent Node.js web service (`https://krikbuzz-live-55d1.onrender.com`) running `npm run build --workspace=@krikbuzz/shared && npm run build --workspace=@krikbuzz/server` and `npm run start --workspace=@krikbuzz/server`. Binds `0.0.0.0:$PORT`, serves both `/api/*` and `/ws`, and runs the continuous `demo` simulator when `SIMULATOR_AUTO_START=true`.
+3. **Database (Supabase PostgreSQL):** Persistent managed PostgreSQL database storing schema migrations `001`–`005`, match/ball ledgers, users, predictions, chat, and AI commentary.
 
 ---
 
-## Deployment Plan (Module 10 — Production Deployment Preparation)
+## Limitations
 
-In local development, `apps/web/next.config.ts` rewrites relative HTTP requests from `/api/*` (`:3000`) to Express (`:4000`).
-
-In production, **Next.js / Vercel HTTP rewrites do NOT proxy WebSocket (`Upgrade`) handshakes**, and **serverless functions cannot maintain a continuous 3-second ball simulator timer**. Deploy using a split-origin or reverse-proxy topology:
-
-### 1. Frontend Deployment (Vercel — `@krikbuzz/web`)
-- **Framework Preset:** Next.js (monorepo build from root or `apps/web` with shared workspace build):
-  - Build command: `npm run build --workspace=@krikbuzz/shared && npm run build --workspace=@krikbuzz/web`
-  - Install command: `npm install`
-- **Frontend Environment Variables (Public Only — never put backend secrets here):**
-  - `NEXT_PUBLIC_API_URL=https://<your-backend-domain>` (used by `apps/web/src/lib/api.ts`)
-  - `NEXT_PUBLIC_WS_URL=wss://<your-backend-domain>/ws` (used by `apps/web/src/lib/matchState.ts`)
-  - Optional (if using server-side HTTP rewrite instead of `NEXT_PUBLIC_API_URL`): `API_PROXY_TARGET=https://<your-backend-domain>`
-
-### 2. Backend Deployment (Persistent Node.js Host — `@krikbuzz/server`)
-Deploy `@krikbuzz/server` on a persistent container/VM host supporting long-lived Node.js processes and WebSocket `Upgrade` connections (e.g., Render, Railway, Fly.io, ECS, or a systemd-managed VM).
-- **Build command:** `npm run build --workspace=@krikbuzz/shared && npm run build --workspace=@krikbuzz/server`
-- **Start command:** `npm run start --workspace=@krikbuzz/server` (`node dist/server.js`)
-- **Required Backend Environment Variables:**
-  - `NODE_ENV=production`
-  - `PORT=4000` (or platform-injected `PORT`)
-  - `CLIENT_URL=https://<your-vercel-domain>` (comma-separated origins allowed for CORS and WebSocket `Origin` validation)
-  - `DATABASE_URL=postgresql://...` (Supabase PostgreSQL connection string; `DATABASE_SSL=auto` enables SSL automatically for non-localhost hosts)
-  - `JWT_SECRET=<at-least-32-char-random-secret>` (enforced by Zod in production)
-  - `JWT_EXPIRES_IN=7d`
-  - `SIMULATOR_AUTO_START=true` (on the designated simulator worker; PostgreSQL `pg_try_advisory_lock` prevents duplicate `'demo'` loops)
-  - `SIMULATOR_INTERVAL_MS=3000`
-  - `SIMULATOR_MAX_OVERS=20`
-  - `GEMINI_API_KEY=<server-only-gemini-key>`
-  - `GEMINI_MODEL=gemini-2.5-flash`
-  - `GEMINI_MODERATION_TIMEOUT_MS=5000`
-
-### 3. Database Migrations (Supabase PostgreSQL)
-- Run migrations safely before/during release without resetting or deleting existing production data:
-  ```bash
-  npm run db:migrate
-  ```
-- Seed initial `'demo'` match/players only on an empty database (`ON CONFLICT DO NOTHING`):
-  ```bash
-  npm run db:seed
-  ```
-
-### 4. Health Endpoints & Post-Deploy Smoke Tests
-- `GET https://<backend>/api/health` -> `200 OK` with `{"status":"ok"}`
-- `GET https://<backend>/api/health/simulator` -> `200 OK` with `{ autoStartEnabled, simulator: { running, lockHeld, lastSeq, ... } }`
-- `GET https://<backend>/api/matches/demo/scorecard` -> `200 OK` with live innings/scorecard
-- `WSS wss://<backend>/ws` -> connects and receives `connected` + `ball_delivery` events on `'demo'`
-
----
-
-## Test Logins
-
-> **Pending:** Authentication with `fan` and `admin` roles is not implemented in Modules 01–02 and will be documented here once the auth module is built.
-
----
-
-## AI Usage Log
-
-| Module | Usage | Human Verification |
-| --- | --- | --- |
-| Module 01 | Assisted with monorepo scaffolding, TypeScript configs, Express error/health boilerplate, Next.js Match Centre UI shell, and documentation | Reviewed all generated configs and code, ran `typecheck`, `lint`, `test`, `build`, and verified live `:3000` and `:4000` endpoints and UI states |
-| Module 02 | Assisted with Zod 4.6.7 upgrade, PostgreSQL `pg` pool/migration/seed scaffolding, SQL schema DDL, repository methods, and unit/integration tests | Inspected SQL constraints/indexes, ran `npm audit`, `typecheck`, `lint`, `test`, and `build` |
-| Module 03 | Assisted with JWT/bcrypt auth service, Express RBAC middleware, Zod request validators, admin bootstrap CLI, and unit/integration tests | Verified all auth rules, ran `typecheck`, `lint`, `test` (against live Supabase), and `build` |
-| Module 04 | Assisted with cricket scoring engine, `002_delivery_idempotency.sql`, `BallSimulator`, match read APIs, and E2E Supabase tests | Verified all delivery rules, transaction rollbacks, advisory locks, and API responses |
-| Module 05 (5.1–5.2) | Assisted with `WebSocketHub` (`/ws`), shared WS contracts, `deliveryReplay.service.ts`, post-commit broadcasting, and replay/handover tests | Verified room isolation, rollback non-broadcast, concurrent replay handover, and live Supabase WS tests |
-| Module 05 (5.3) | Assisted with `useMatchSocket`, `matchState.ts`, `LiveScoreboardCard`, `WsStatusBadge`, and frontend unit/component tests | Verified live API/WS state transitions, duplicate seq prevention, REST reconciliation, and `typecheck`/`lint`/`test`/`build` |
-| Module 05 (5.4) | Assisted with `useMatchSocket` `initialSeq` reconnect hardening, `module05.e2e.integration.test.ts`, and `matchCentre.unit.test.tsx` status/isolation tests | Verified full Simulator -> PostgreSQL -> WS broadcast -> replay -> REST scorecard E2E pipeline, secret scan, and all root checks |
-| Module 06 (6.1) | Assisted with `003_prediction_scoring_status.sql`, `prediction.service.ts`, `prediction.validator.ts`, `prediction.controller.ts`, `prediction.routes.ts`, and unit/integration tests | Verified bucket scoring (`10`/`3`/`0`), over locking, concurrent duplicate handling, idempotent scoring, and all root checks |
-| Module 06 (6.2) | Assisted with `getLeaderboardPage` deterministic tie-breaking/pagination, `GET /api/predictions/:matchId/leaderboard`, `prediction_over_scored` WS event, and unit/integration tests | Verified ranking, tie-breaking, pagination, single-emit post-commit WS delivery, replay continuity, and all root checks |
-| Module 07 (7.1–7.4) | Assisted with `chat_messages` cursor APIs, fail-closed Gemini moderation, `chat_message` WS broadcast, and `FanChatCard` UI | Verified 7-category moderation, `422`/`503` handling, `chat_message` room isolation, 5-viewport UI, and all root checks |
-| Module 08 | Assisted with async `commentary.service.ts`, grounded `askMatch.service.ts` (`POST /api/matches/:id/ask`), `ball_commentary` WS event, `AskMatchCard`, and unit/Supabase tests | Verified non-blocking commentary, idempotent `ai_commentary` persistence, grounded Ask the Match, 5/10s chat rate limit, and all root checks |
-| Module 09 | Assisted with continuous `demo` simulator cycle reset (`loopOnComplete`), `lockHeld` status, `GET /api/health/simulator`, structured Pino lifecycle logs, and multi-worker advisory lock/continuous loop integration tests | Verified PostgreSQL advisory lock contention/release, continuous cycle reset with monotonic `seq`, `/api/health` + `/api/health/simulator`, and all root checks |
-
-### Simulator Observability (`GET /api/health/simulator`)
-
-- `GET /api/health` remains strictly `{ "status": "ok" }` (`200 OK`).
-- `GET /api/health/simulator` exposes `{ autoStartEnabled, simulator: { matchId, running, lockHeld, currentInningsNumber, lastSeq, lastError, deliveriesProcessed } }` without exposing any database or API credentials.
-- Enable automatic continuous simulation for `'demo'` on persistent backend workers by setting `SIMULATOR_AUTO_START=true` in `.env`.
-
-### Configuring Gemini Credentials Locally
-
-1. Obtain a Google Gemini API key from Google AI Studio.
-2. In your root `.env` (never commit `.env`), set:
-   ```env
-   GEMINI_API_KEY=your_key_here
-   GEMINI_MODEL=gemini-2.5-flash
-   GEMINI_MODERATION_TIMEOUT_MS=5000
-   ```
-3. Restart `npm run dev`. Never place `GEMINI_API_KEY` in `NEXT_PUBLIC_*` variables.
+- **Single-instance WebSocket & rate-limit state:** `WebSocketHub` rooms, `rateLimit.ts` fixed-window counters, and the in-memory AI commentary queue live in a single Node.js process. `REDIS_URL` is validated in config but Redis Pub/Sub horizontal fan-out is **not implemented**.
+- **Single active simulator target:** The continuous simulator (`BallSimulator`) is designed around the `demo` match using PostgreSQL advisory locks.
+- **Load testing scope:** Automated tests include a local multi-client WebSocket load test (`ws50Clients.load.test.ts`), not an internet-scale distributed benchmark.
