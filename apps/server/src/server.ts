@@ -96,7 +96,7 @@ function shutdown(signal: NodeJS.Signals): void {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-server.listen(env.PORT, () => {
+server.listen(env.PORT, '0.0.0.0', () => {
   const authConfigured = Boolean(env.JWT_SECRET);
   if (!authConfigured) {
     logger.warn(

@@ -1,10 +1,16 @@
+import path from 'node:path';
 import type { NextConfig } from 'next';
 
 const apiProxyTarget =
   process.env.API_PROXY_TARGET ?? 'http://localhost:4000';
+const monorepoRoot = path.resolve(__dirname, '../..');
 
 const nextConfig: NextConfig = {
   transpilePackages: ['@krikbuzz/shared'],
+  outputFileTracingRoot: monorepoRoot,
+  turbopack: {
+    root: monorepoRoot,
+  },
   async rewrites() {
     /*
      * Development & HTTP-only rewrite for relative `/api/*` calls.
