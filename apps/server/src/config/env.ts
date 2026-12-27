@@ -156,6 +156,9 @@ const envSchema = z
       emptyToUndefined,
       z.coerce.number().int().min(500).max(30_000).default(5000),
     ),
+    MODERATION_FALLBACK_URL: optionalNonEmptyString,
+    MODERATION_FALLBACK_API_KEY: optionalNonEmptyString,
+    MODERATION_FALLBACK_MODEL: optionalNonEmptyString,
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {

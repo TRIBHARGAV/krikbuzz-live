@@ -133,6 +133,9 @@ describe('Module 04 Stage 4.6 - Match & Scoreboard Read APIs Unit Tests', () => 
   });
 
   it('GET /api/matches/:id/scorecard returns required scoreboard fields and 404 for missing match', async () => {
+    vi.spyOn(aiCommentaryRepository, 'findAiCommentaryByMatch').mockResolvedValue(
+      [],
+    );
     vi.spyOn(inningsRepository, 'getMatchScorecard').mockResolvedValueOnce(null);
     const missingRes = await request(app).get('/api/matches/nope/scorecard');
     expect(missingRes.status).toBe(404);

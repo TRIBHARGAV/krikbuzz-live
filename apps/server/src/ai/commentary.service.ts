@@ -27,6 +27,15 @@ export interface GenerateCommentaryOptions {
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   maxAttempts?: number;
+  minIntervalMs?: number;
+}
+
+const DEFAULT_COMMENTARY_MIN_INTERVAL_MS = 15_000;
+let lastCommentaryCallAtMs = 0;
+
+export function resetCommentaryThrottle(): void {
+  lastCommentaryCallAtMs = 0;
+  commentaryRequestInFlight = false;
 }
 
 export type CommentaryGeneratedListener = (record: AiCommentaryRecord) => void;
@@ -65,7 +74,7 @@ async function callGeminiForCommentary(
     return { commentary: null, retryable: false };
   }
 
-  if (isGeminiInCooldown()) {
+  if (isGeminiInCooldown('commentary')) {
     return { commentary: null, retryable: false };
   }
 
@@ -141,7 +150,7 @@ async function callGeminiForCommentary(
 
     if (!response.ok) {
       if (response.status === 429 || response.status === 404) {
-        recordGeminiCooldown(response.status);
+        recordGeminiCooldown(response.status, 'commentary');
         return { commentary: null, retryable: false };
       }
 
@@ -190,11 +199,22 @@ export async function generateAndPersistBallCommentary(
   result: PersistDeliveryResult,
   options: GenerateCommentaryOptions = {},
 ): Promise<AiCommentaryRecord | null> {
-  if (commentaryRequestInFlight || isGeminiInCooldown()) {
+  if (commentaryRequestInFlight || isGeminiInCooldown('commentary')) {
+    return null;
+  }
+
+  // Throttle background commentary in production so 3s simulator deliveries do not
+  // exhaust Gemini free-tier RPM needed by interactive chat moderation & Ask the Match.
+  const minIntervalMs =
+    options.minIntervalMs ??
+    (options.fetchImpl ? 0 : DEFAULT_COMMENTARY_MIN_INTERVAL_MS);
+  const now = Date.now();
+  if (minIntervalMs > 0 && now - lastCommentaryCallAtMs < minIntervalMs) {
     return null;
   }
 
   commentaryRequestInFlight = true;
+  lastCommentaryCallAtMs = now;
   try {
     const existing = await findAiCommentaryByBall(
       result.ball.matchId,
@@ -215,6 +235,9 @@ export async function generateAndPersistBallCommentary(
       }
       if (!outcome.retryable) {
         break;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 150 * 2 ** (attempt - 1)));
       }
     }
 

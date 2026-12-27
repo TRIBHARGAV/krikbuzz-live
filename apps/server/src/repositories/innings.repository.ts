@@ -109,7 +109,23 @@ export async function getMatchScorecard(
     return null;
   }
 
-  const innings = await findInningsByMatchId(matchId, db);
+  const safeLimit = Math.max(1, Math.min(recentBallsLimit, 100));
+  const [innings, recentBallsResult] = await Promise.all([
+    findInningsByMatchId(matchId, db),
+    db.query<Parameters<typeof mapBall>[0]>(
+      `SELECT b.id, b.match_id, b.innings_id, b.seq, b.over_number, b.ball_number,
+              b.striker, b.non_striker, b.bowler, b.runs_off_bat, b.extras, b.extra_type,
+              b.total_runs, b.is_legal_delivery, b.wicket, b.wicket_type,
+              b.dismissed_player, b.commentary, b.created_at
+       FROM balls b
+       INNER JOIN matches m ON m.id = b.match_id
+       WHERE b.match_id = $1 AND b.cycle_id = m.current_cycle_id
+       ORDER BY b.seq DESC
+       LIMIT $2`,
+      [matchId, safeLimit],
+    ),
+  ]);
+
   const teamNames = Array.from(
     new Set(innings.flatMap((inn) => [inn.battingTeam, inn.bowlingTeam])),
   );
@@ -124,20 +140,6 @@ export async function getMatchScorecard(
           [teamNames],
         )
       : { rows: [] as PlayerRow[] };
-
-  const safeLimit = Math.max(1, Math.min(recentBallsLimit, 100));
-  const recentBallsResult = await db.query<Parameters<typeof mapBall>[0]>(
-    `SELECT b.id, b.match_id, b.innings_id, b.seq, b.over_number, b.ball_number,
-            b.striker, b.non_striker, b.bowler, b.runs_off_bat, b.extras, b.extra_type,
-            b.total_runs, b.is_legal_delivery, b.wicket, b.wicket_type,
-            b.dismissed_player, b.commentary, b.created_at
-     FROM balls b
-     INNER JOIN matches m ON m.id = b.match_id
-     WHERE b.match_id = $1 AND b.cycle_id = m.current_cycle_id
-     ORDER BY b.seq DESC
-     LIMIT $2`,
-    [matchId, safeLimit],
-  );
 
   return {
     match,

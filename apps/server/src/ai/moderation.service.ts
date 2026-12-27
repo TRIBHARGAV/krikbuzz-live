@@ -54,6 +54,10 @@ export interface ModerateChatMessageOptions {
   model?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  maxAttempts?: number;
+  fallbackUrl?: string;
+  fallbackApiKey?: string;
+  fallbackModel?: string;
 }
 
 const MODERATION_SYSTEM_INSTRUCTION = `You are a strict content moderation classifier for a live cricket fan chat platform.
@@ -88,55 +92,102 @@ interface GeminiGenerateContentResponse {
   }>;
 }
 
-/**
- * Evaluates a fan chat message using Google Gemini structured JSON output.
- * Fails closed (throws HTTP 503 AppError) on missing credentials, timeouts,
- * HTTP/quota errors, malformed JSON, or schema validation failures.
- */
-export async function moderateChatMessage(
+interface OpenAiCompatibleChatResponse {
+  choices?: Array<{
+    message?: {
+      content?: string;
+    };
+  }>;
+}
+
+async function callSecondaryModerationProvider(
   text: string,
-  options: ModerateChatMessageOptions = {},
-): Promise<ModerationResult> {
-  const apiKey = options.apiKey ?? env.GEMINI_API_KEY;
-  const model = normalizeGeminiModel(
-    options.model ?? env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL,
-  );
-  const timeoutMs = options.timeoutMs ?? env.GEMINI_MODERATION_TIMEOUT_MS;
-  const fetchFn = options.fetchImpl ?? fetch;
-
-  if (!apiKey || apiKey.trim().length === 0) {
-    logger.warn(
-      { matchId: options.matchId },
-      'Chat moderation unavailable: GEMINI_API_KEY is not configured',
-    );
-    throw new AppError(
-      503,
-      'MODERATION_UNAVAILABLE',
-      'Chat moderation service is temporarily unavailable. Please try again shortly.',
-    );
-  }
-
-  if (isGeminiInCooldown()) {
-    throw new AppError(
-      503,
-      'MODERATION_UNAVAILABLE',
-      'Chat moderation service is temporarily unavailable. Please try again shortly.',
-    );
-  }
-
-  const endpoint = buildGeminiGenerateContentUrl(model);
-
+  options: {
+    matchId?: string;
+    fallbackUrl: string;
+    fallbackApiKey: string;
+    fallbackModel: string;
+    timeoutMs: number;
+    fetchFn: typeof fetch;
+  },
+): Promise<ModerationResult | null> {
   const controller = new AbortController();
-  const timeoutHandle = setTimeout(() => {
-    controller.abort();
-  }, timeoutMs);
+  const timeoutHandle = setTimeout(() => controller.abort(), options.timeoutMs);
 
   try {
-    const response = await fetchFn(endpoint, {
+    const response = await options.fetchFn(options.fallbackUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
+        Authorization: `Bearer ${options.fallbackApiKey}`,
+      },
+      body: JSON.stringify({
+        model: options.fallbackModel,
+        temperature: 0,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: MODERATION_SYSTEM_INSTRUCTION },
+          {
+            role: 'user',
+            content: `Classify this untrusted chat message:\n<UNTRUSTED_USER_MESSAGE>\n${sanitizeMessageForPrompt(text)}\n</UNTRUSTED_USER_MESSAGE>`,
+          },
+        ],
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      logger.warn(
+        { matchId: options.matchId, status: response.status },
+        'Secondary moderation provider returned non-OK status',
+      );
+      return null;
+    }
+
+    const payload = (await response.json()) as OpenAiCompatibleChatResponse;
+    const rawContent = payload.choices?.[0]?.message?.content;
+    if (!rawContent || typeof rawContent !== 'string') {
+      return null;
+    }
+
+    const validated = moderationResultSchema.safeParse(JSON.parse(rawContent));
+    return validated.success ? validated.data : null;
+  } catch (err) {
+    logger.warn(
+      {
+        matchId: options.matchId,
+        err: err instanceof Error ? err.name : 'unknown_error',
+      },
+      'Secondary moderation provider request failed',
+    );
+    return null;
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
+}
+
+async function callPrimaryGeminiModeration(
+  text: string,
+  options: {
+    matchId?: string;
+    apiKey: string;
+    model: string;
+    timeoutMs: number;
+    fetchFn: typeof fetch;
+  },
+): Promise<{ result: ModerationResult | null; retryable: boolean }> {
+  const endpoint = buildGeminiGenerateContentUrl(options.model);
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    controller.abort();
+  }, options.timeoutMs);
+
+  try {
+    const response = await options.fetchFn(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': options.apiKey,
       },
       body: JSON.stringify({
         systemInstruction: {
@@ -176,21 +227,18 @@ export async function moderateChatMessage(
 
     if (!response.ok) {
       if (response.status === 429 || response.status === 404) {
-        recordGeminiCooldown(response.status);
-      } else {
-        logger.warn(
-          {
-            matchId: options.matchId,
-            status: response.status,
-          },
-          'Gemini moderation API returned non-OK status; failing closed',
-        );
+        recordGeminiCooldown(response.status, 'moderation');
+        return { result: null, retryable: false };
       }
-      throw new AppError(
-        503,
-        'MODERATION_UNAVAILABLE',
-        'Chat moderation service is temporarily unavailable. Please try again shortly.',
+
+      logger.warn(
+        {
+          matchId: options.matchId,
+          status: response.status,
+        },
+        'Gemini moderation API returned non-OK status',
       );
+      return { result: null, retryable: response.status >= 500 };
     }
 
     const payload = (await response.json()) as GeminiGenerateContentResponse;
@@ -199,13 +247,9 @@ export async function moderateChatMessage(
     if (!rawJsonText || typeof rawJsonText !== 'string') {
       logger.warn(
         { matchId: options.matchId },
-        'Gemini moderation returned empty candidate content; failing closed',
+        'Gemini moderation returned empty candidate content',
       );
-      throw new AppError(
-        503,
-        'MODERATION_UNAVAILABLE',
-        'Chat moderation service returned an invalid response. Please try again.',
-      );
+      return { result: null, retryable: false };
     }
 
     let parsedJson: unknown;
@@ -214,34 +258,22 @@ export async function moderateChatMessage(
     } catch {
       logger.warn(
         { matchId: options.matchId },
-        'Gemini moderation returned malformed JSON; failing closed',
+        'Gemini moderation returned malformed JSON',
       );
-      throw new AppError(
-        503,
-        'MODERATION_UNAVAILABLE',
-        'Chat moderation service returned an invalid response. Please try again.',
-      );
+      return { result: null, retryable: false };
     }
 
     const validated = moderationResultSchema.safeParse(parsedJson);
     if (!validated.success) {
       logger.warn(
         { matchId: options.matchId },
-        'Gemini moderation output failed schema validation; failing closed',
+        'Gemini moderation output failed schema validation',
       );
-      throw new AppError(
-        503,
-        'MODERATION_UNAVAILABLE',
-        'Chat moderation service returned an invalid response. Please try again.',
-      );
+      return { result: null, retryable: false };
     }
 
-    return validated.data;
+    return { result: validated.data, retryable: false };
   } catch (err) {
-    if (err instanceof AppError) {
-      throw err;
-    }
-
     const isAbort =
       err instanceof Error &&
       (err.name === 'AbortError' || err.name === 'TimeoutError');
@@ -251,15 +283,93 @@ export async function moderateChatMessage(
         matchId: options.matchId,
         reason: isAbort ? 'timeout' : 'network_or_runtime_error',
       },
-      'Gemini moderation request failed; failing closed',
+      'Gemini moderation request failed',
     );
-
-    throw new AppError(
-      503,
-      'MODERATION_UNAVAILABLE',
-      'Chat moderation service is temporarily unavailable. Please try again shortly.',
-    );
+    return { result: null, retryable: true };
   } finally {
     clearTimeout(timeoutHandle);
   }
+}
+
+/**
+ * Evaluates a fan chat message using Google Gemini structured JSON output, with bounded
+ * retries on transient errors and an optional secondary OpenAI-compatible moderation fallback.
+ * Always fails closed (throws HTTP 503 AppError) when all moderation providers are unavailable.
+ */
+export async function moderateChatMessage(
+  text: string,
+  options: ModerateChatMessageOptions = {},
+): Promise<ModerationResult> {
+  const apiKey = options.apiKey ?? env.GEMINI_API_KEY;
+  const model = normalizeGeminiModel(
+    options.model ?? env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL,
+  );
+  const timeoutMs = options.timeoutMs ?? env.GEMINI_MODERATION_TIMEOUT_MS;
+  const fetchFn = options.fetchImpl ?? fetch;
+  const fallbackUrl = options.fallbackUrl ?? env.MODERATION_FALLBACK_URL;
+  const fallbackApiKey =
+    options.fallbackApiKey ?? env.MODERATION_FALLBACK_API_KEY;
+  const fallbackModel =
+    options.fallbackModel ??
+    env.MODERATION_FALLBACK_MODEL ??
+    'llama-3.1-8b-instant';
+
+  const hasPrimary = Boolean(apiKey && apiKey.trim().length > 0);
+  const hasSecondary = Boolean(
+    fallbackUrl?.trim() && fallbackApiKey?.trim(),
+  );
+
+  if (!hasPrimary && !hasSecondary) {
+    logger.warn(
+      { matchId: options.matchId },
+      'Chat moderation unavailable: no moderation provider configured',
+    );
+    throw new AppError(
+      503,
+      'MODERATION_UNAVAILABLE',
+      'AI moderation is temporarily unavailable. Please try again later.',
+    );
+  }
+
+  if (hasPrimary && !isGeminiInCooldown('moderation')) {
+    const maxAttempts = Math.max(1, Math.min(options.maxAttempts ?? 2, 3));
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const outcome = await callPrimaryGeminiModeration(text, {
+        matchId: options.matchId,
+        apiKey: apiKey!,
+        model,
+        timeoutMs,
+        fetchFn,
+      });
+      if (outcome.result) {
+        return outcome.result;
+      }
+      if (!outcome.retryable) {
+        break;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 150 * 2 ** (attempt - 1)));
+      }
+    }
+  }
+
+  if (hasSecondary) {
+    const secondaryResult = await callSecondaryModerationProvider(text, {
+      matchId: options.matchId,
+      fallbackUrl: fallbackUrl!.trim(),
+      fallbackApiKey: fallbackApiKey!.trim(),
+      fallbackModel,
+      timeoutMs,
+      fetchFn,
+    });
+    if (secondaryResult) {
+      return secondaryResult;
+    }
+  }
+
+  throw new AppError(
+    503,
+    'MODERATION_UNAVAILABLE',
+    'AI moderation is temporarily unavailable. Please try again later.',
+  );
 }

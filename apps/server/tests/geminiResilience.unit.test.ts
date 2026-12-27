@@ -3,7 +3,10 @@ import {
   answerMatchQuestionFromDb,
   askTheMatch,
 } from '../src/ai/askMatch.service';
-import { generateAndPersistBallCommentary } from '../src/ai/commentary.service';
+import {
+  generateAndPersistBallCommentary,
+  resetCommentaryThrottle,
+} from '../src/ai/commentary.service';
 import {
   isGeminiInCooldown,
   normalizeGeminiModel,
@@ -59,6 +62,7 @@ function makeSampleDelivery(seq = 1): PersistDeliveryResult {
 describe('Gemini Quota Resilience & Deterministic DB Fallback', () => {
   beforeEach(() => {
     resetGeminiCooldown();
+    resetCommentaryThrottle();
     vi.restoreAllMocks();
   });
 
@@ -86,7 +90,7 @@ describe('Gemini Quota Resilience & Deterministic DB Fallback', () => {
 
     expect(first).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(isGeminiInCooldown()).toBe(true);
+    expect(isGeminiInCooldown('commentary')).toBe(true);
 
     // Subsequent delivery during cooldown must not invoke fetch at all
     const second = await generateAndPersistBallCommentary(
@@ -230,7 +234,7 @@ describe('Gemini Quota Resilience & Deterministic DB Fallback', () => {
       code: 'MODERATION_UNAVAILABLE',
     });
 
-    expect(isGeminiInCooldown()).toBe(true);
+    expect(isGeminiInCooldown('moderation')).toBe(true);
 
     // During cooldown, fails closed without calling fetch again
     await expect(
@@ -262,5 +266,147 @@ describe('Gemini Quota Resilience & Deterministic DB Fallback', () => {
       recentDeliveries: [],
     });
     expect(answer).toBeNull();
+  });
+
+  it('isolates commentary 429 cooldown from chat moderation and supports secondary moderation fallback', async () => {
+    vi.spyOn(aiCommentaryRepo, 'findAiCommentaryByBall').mockResolvedValue(
+      null,
+    );
+
+    // Trigger 429 in commentary bucket
+    const commentary429 = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: { code: 429 } }), { status: 429 }),
+    );
+    await generateAndPersistBallCommentary(makeSampleDelivery(10), {
+      apiKey: 'test-key',
+      fetchImpl: commentary429 as unknown as typeof fetch,
+    });
+    expect(isGeminiInCooldown('commentary')).toBe(true);
+    expect(isGeminiInCooldown('moderation')).toBe(false);
+
+    // Moderation bucket is still active and succeeds independently
+    const moderationOk = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      isAllowed: true,
+                      category: null,
+                      reason: 'Clean cricket banter',
+                      confidence: 0.99,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const modResult = await moderateChatMessage('What a shot!', {
+      matchId: 'demo',
+      apiKey: 'test-key',
+      fetchImpl: moderationOk as unknown as typeof fetch,
+    });
+    expect(modResult.isAllowed).toBe(true);
+    expect(moderationOk).toHaveBeenCalledTimes(1);
+
+    // When Gemini moderation returns 429, secondary provider handles it if configured
+    const primary429ThenSecondaryOk = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 429 } }), { status: 429 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    isAllowed: false,
+                    category: 'spam',
+                    reason: 'Promotional spam link',
+                    confidence: 0.95,
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const fallbackResult = await moderateChatMessage('Buy cheap followers', {
+      matchId: 'demo',
+      apiKey: 'test-key',
+      fallbackUrl: 'https://secondary-moderation.example/v1/chat/completions',
+      fallbackApiKey: 'sec-key',
+      fetchImpl: primary429ThenSecondaryOk as unknown as typeof fetch,
+    });
+    expect(fallbackResult.isAllowed).toBe(false);
+    expect(fallbackResult.category).toBe('spam');
+    expect(primary429ThenSecondaryOk).toHaveBeenCalledTimes(2);
+  });
+
+  it('throttles rapid commentary calls within minIntervalMs', async () => {
+    vi.spyOn(aiCommentaryRepo, 'findAiCommentaryByBall').mockResolvedValue(
+      null,
+    );
+    vi.spyOn(
+      aiCommentaryRepo,
+      'saveAiCommentaryIdempotent',
+    ).mockResolvedValue({
+      inserted: true,
+      record: {
+        id: 'ai-1',
+        matchId: 'demo',
+        ballSeq: 1,
+        commentary: 'Great boundary!',
+        createdAt: new Date().toISOString(),
+      },
+    });
+
+    const okFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({ commentary: 'Great boundary!' }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const first = await generateAndPersistBallCommentary(makeSampleDelivery(1), {
+      apiKey: 'test-key',
+      minIntervalMs: 15_000,
+      fetchImpl: okFetch as unknown as typeof fetch,
+    });
+    expect(first?.commentary).toBe('Great boundary!');
+
+    const throttled = await generateAndPersistBallCommentary(
+      makeSampleDelivery(2),
+      {
+        apiKey: 'test-key',
+        minIntervalMs: 15_000,
+        fetchImpl: okFetch as unknown as typeof fetch,
+      },
+    );
+    expect(throttled).toBeNull();
+    expect(okFetch).toHaveBeenCalledTimes(1);
   });
 });

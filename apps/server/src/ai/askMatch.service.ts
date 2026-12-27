@@ -286,7 +286,7 @@ export async function askTheMatch(
     );
   }
 
-  if (isGeminiInCooldown()) {
+  if (isGeminiInCooldown('ask')) {
     const dbFallback = answerMatchQuestionFromDb(rawQuestion, groundedContext);
     if (dbFallback) {
       return { answer: dbFallback };
@@ -347,7 +347,7 @@ export async function askTheMatch(
 
     if (!response.ok) {
       if (response.status === 429 || response.status === 404) {
-        recordGeminiCooldown(response.status);
+        recordGeminiCooldown(response.status, 'ask');
       } else {
         logger.warn(
           { matchId, status: response.status },

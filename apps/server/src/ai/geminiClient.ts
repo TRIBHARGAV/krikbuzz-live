@@ -2,11 +2,17 @@ import { logger } from '../config/logger';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 
+export type GeminiBucket = 'default' | 'commentary' | 'moderation' | 'ask';
+
 const COOLDOWN_429_MS = 60_000;
 const COOLDOWN_404_MS = 300_000;
 
-let cooldownUntilMs = 0;
-let cooldownReason: 'quota_exhausted' | 'model_not_found' | null = null;
+interface BucketCooldownState {
+  untilMs: number;
+  reason: 'quota_exhausted' | 'model_not_found' | null;
+}
+
+const cooldownByBucket = new Map<GeminiBucket, BucketCooldownState>();
 
 /**
  * Strips whitespace and any accidental `models/` prefix from a configured Gemini model name.
@@ -28,58 +34,78 @@ export function buildGeminiGenerateContentUrl(model: string): string {
 }
 
 /**
- * Returns true while the shared Gemini circuit-breaker cooldown is active.
+ * Returns true while the circuit-breaker cooldown for `bucket` is active.
+ * Keeping separate buckets ensures background commentary 429s never lock out chat moderation.
  */
-export function isGeminiInCooldown(now = Date.now()): boolean {
-  if (cooldownUntilMs <= now) {
-    cooldownUntilMs = 0;
-    cooldownReason = null;
+export function isGeminiInCooldown(
+  bucket: GeminiBucket = 'default',
+  now = Date.now(),
+): boolean {
+  const state = cooldownByBucket.get(bucket);
+  if (!state || state.untilMs <= now) {
+    cooldownByBucket.delete(bucket);
     return false;
   }
   return true;
 }
 
-export function getGeminiCooldownState(now = Date.now()): {
+export function getGeminiCooldownState(
+  bucket: GeminiBucket = 'default',
+  now = Date.now(),
+): {
   active: boolean;
   remainingMs: number;
   reason: 'quota_exhausted' | 'model_not_found' | null;
 } {
-  if (!isGeminiInCooldown(now)) {
+  const state = cooldownByBucket.get(bucket);
+  if (!state || !isGeminiInCooldown(bucket, now)) {
     return { active: false, remainingMs: 0, reason: null };
   }
   return {
     active: true,
-    remainingMs: Math.max(0, cooldownUntilMs - now),
-    reason: cooldownReason,
+    remainingMs: Math.max(0, state.untilMs - now),
+    reason: state.reason,
   };
 }
 
 /**
- * Activates a temporary cooldown when Gemini returns HTTP 429 (quota) or 404 (bad model/endpoint)
- * so background commentary and repeated requests do not hammer a failing upstream API.
+ * Activates a temporary cooldown for `bucket` when Gemini returns HTTP 429 or 404
+ * so failing upstream calls do not amplify quota exhaustion.
  */
-export function recordGeminiCooldown(status: number, now = Date.now()): void {
+export function recordGeminiCooldown(
+  status: number,
+  bucket: GeminiBucket = 'default',
+  now = Date.now(),
+): void {
+  const existing = cooldownByBucket.get(bucket);
   if (status === 429) {
-    cooldownUntilMs = Math.max(cooldownUntilMs, now + COOLDOWN_429_MS);
-    cooldownReason = 'quota_exhausted';
+    cooldownByBucket.set(bucket, {
+      untilMs: Math.max(existing?.untilMs ?? 0, now + COOLDOWN_429_MS),
+      reason: 'quota_exhausted',
+    });
     logger.warn(
-      { status, cooldownMs: COOLDOWN_429_MS },
-      'Gemini quota exhausted (429); entering temporary AI cooldown',
+      { bucket, status, cooldownMs: COOLDOWN_429_MS },
+      'Gemini quota exhausted (429); entering temporary bucket cooldown',
     );
   } else if (status === 404) {
-    cooldownUntilMs = Math.max(cooldownUntilMs, now + COOLDOWN_404_MS);
-    cooldownReason = 'model_not_found';
+    cooldownByBucket.set(bucket, {
+      untilMs: Math.max(existing?.untilMs ?? 0, now + COOLDOWN_404_MS),
+      reason: 'model_not_found',
+    });
     logger.warn(
-      { status, cooldownMs: COOLDOWN_404_MS },
-      'Gemini model/endpoint returned 404; entering AI cooldown',
+      { bucket, status, cooldownMs: COOLDOWN_404_MS },
+      'Gemini model/endpoint returned 404; entering bucket cooldown',
     );
   }
 }
 
 /**
- * Clears the in-memory Gemini cooldown (intended for deterministic unit tests).
+ * Clears in-memory Gemini cooldowns (intended for deterministic unit tests).
  */
-export function resetGeminiCooldown(): void {
-  cooldownUntilMs = 0;
-  cooldownReason = null;
+export function resetGeminiCooldown(bucket?: GeminiBucket): void {
+  if (bucket) {
+    cooldownByBucket.delete(bucket);
+    return;
+  }
+  cooldownByBucket.clear();
 }
