@@ -1,12 +1,16 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveApiUrl } from '../src/lib/api';
-import { resolveWebSocketUrl } from '../src/lib/matchState';
+import {
+  normalizeAndValidateWebSocketUrl,
+  resolveWebSocketUrl,
+} from '../src/lib/matchState';
 
-describe('Module 10 - Frontend Deployment URL Resolution', () => {
+describe('Module 10 & Production WS Fix - Frontend URL Resolution', () => {
   const originalApiUrl = process.env.NEXT_PUBLIC_API_URL;
   const originalWsUrl = process.env.NEXT_PUBLIC_WS_URL;
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     if (originalApiUrl === undefined) {
       delete process.env.NEXT_PUBLIC_API_URL;
     } else {
@@ -32,8 +36,59 @@ describe('Module 10 - Frontend Deployment URL Resolution', () => {
     );
   });
 
-  it('uses NEXT_PUBLIC_WS_URL when configured for Vercel -> persistent backend WSS', () => {
-    process.env.NEXT_PUBLIC_WS_URL = 'wss://api.krikbuzz.example.com/ws';
-    expect(resolveWebSocketUrl()).toBe('wss://api.krikbuzz.example.com/ws');
+  it('resolves production WSS URL and avoids duplicate /ws', () => {
+    process.env.NEXT_PUBLIC_WS_URL = 'wss://krikbuzz-live-55d1.onrender.com/ws';
+    expect(resolveWebSocketUrl()).toBe(
+      'wss://krikbuzz-live-55d1.onrender.com/ws',
+    );
+
+    process.env.NEXT_PUBLIC_WS_URL = 'wss://krikbuzz-live-55d1.onrender.com';
+    expect(resolveWebSocketUrl()).toBe(
+      'wss://krikbuzz-live-55d1.onrender.com/ws',
+    );
+  });
+
+  it('repairs accidental ss:// scheme typo and derives WSS from NEXT_PUBLIC_API_URL', () => {
+    process.env.NEXT_PUBLIC_WS_URL = 'ss://krikbuzz-live-55d1.onrender.com/ws';
+    expect(resolveWebSocketUrl()).toBe(
+      'wss://krikbuzz-live-55d1.onrender.com/ws',
+    );
+
+    delete process.env.NEXT_PUBLIC_WS_URL;
+    process.env.NEXT_PUBLIC_API_URL = 'https://krikbuzz-live-55d1.onrender.com';
+    expect(resolveWebSocketUrl()).toBe(
+      'wss://krikbuzz-live-55d1.onrender.com/ws',
+    );
+  });
+
+  it('resolves local development WS URL and builds matchId + since query params', () => {
+    delete process.env.NEXT_PUBLIC_WS_URL;
+    delete process.env.NEXT_PUBLIC_API_URL;
+    expect(resolveWebSocketUrl({ matchId: 'demo', since: 42 })).toBe(
+      'ws://localhost:4000/ws?matchId=demo&since=42',
+    );
+  });
+
+  it('rejects invalid WebSocket protocols and refuses silent Vercel domain fallback', () => {
+    expect(() =>
+      normalizeAndValidateWebSocketUrl('ftp://example.com/ws'),
+    ).toThrow(/Invalid WebSocket protocol/);
+    expect(() => normalizeAndValidateWebSocketUrl('   ')).toThrow(
+      /must not be empty/,
+    );
+
+    delete process.env.NEXT_PUBLIC_WS_URL;
+    delete process.env.NEXT_PUBLIC_API_URL;
+    vi.stubGlobal('window', {
+      location: {
+        protocol: 'https:',
+        hostname: 'web-iota-pied-56.vercel.app',
+        port: '',
+        host: 'web-iota-pied-56.vercel.app',
+      },
+    });
+    expect(() => resolveWebSocketUrl()).toThrow(
+      /WebSocket URL is not configured/,
+    );
   });
 });

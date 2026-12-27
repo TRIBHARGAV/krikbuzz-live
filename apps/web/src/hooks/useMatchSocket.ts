@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   WsBallCommentaryMessage,
   WsBallDeliveryMessage,
-  WsClientMessage,
   WsChatMessage,
   WsMatchStatusMessage,
   WsPredictionOverScoredMessage,
@@ -176,7 +175,11 @@ export function useMatchSocket({
 
       let ws: WebSocket;
       try {
-        ws = new WebSocket(resolveWebSocketUrl());
+        const wsUrl = resolveWebSocketUrl({
+          matchId,
+          since: lastSeqRef.current > 0 ? lastSeqRef.current : 0,
+        });
+        ws = new WebSocket(wsUrl);
       } catch (err) {
         setLastError(
           err instanceof Error ? err.message : 'Failed to create WebSocket',
@@ -198,18 +201,7 @@ export function useMatchSocket({
         attemptCount = 0;
         setReconnectAttempt(0);
         setLastError(null);
-
-        if (subscribedMatchRef.current === matchId) {
-          return;
-        }
-
-        const subscribeMsg: WsClientMessage = {
-          type: 'subscribe',
-          matchId,
-          ...(lastSeqRef.current > 0 ? { lastSeq: lastSeqRef.current } : {}),
-        };
         subscribedMatchRef.current = matchId;
-        ws.send(JSON.stringify(subscribeMsg));
 
         if (isReconnect) {
           onReconcileNeededRef.current?.(lastSeqRef.current);

@@ -11,26 +11,108 @@ import type {
 
 const MAX_RECENT_BALLS = 24;
 
-export function resolveWebSocketUrl(): string {
-  const configured = process.env.NEXT_PUBLIC_WS_URL?.trim();
-  if (configured) {
-    return configured;
+export interface ResolveWebSocketUrlOptions {
+  matchId?: string | null;
+  since?: number;
+}
+
+/**
+ * Normalizes and validates a configured WebSocket or HTTP base URL into a valid
+ * `ws://` or `wss://` URL ending in `/ws` (without duplicating `/ws`).
+ * Repairs common accidental scheme typos such as `ss://` -> `wss://`.
+ */
+export function normalizeAndValidateWebSocketUrl(rawUrl: string): string {
+  const cleaned = rawUrl.trim().replace(/^['"]|['"]$/g, '');
+  if (!cleaned) {
+    throw new Error('WebSocket URL must not be empty');
   }
 
-  if (typeof window === 'undefined') {
-    return 'ws://localhost:4000/ws';
+  let withScheme = cleaned;
+  if (/^ss:\/\//i.test(withScheme)) {
+    withScheme = `wss://${withScheme.slice(5)}`;
+  } else if (/^https:\/\//i.test(withScheme)) {
+    withScheme = `wss://${withScheme.slice(8)}`;
+  } else if (/^http:\/\//i.test(withScheme)) {
+    withScheme = `ws://${withScheme.slice(7)}`;
+  } else if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(withScheme)) {
+    const isLocal = /^(localhost|127\.0\.0\.1)(:|\/|$)/i.test(withScheme);
+    withScheme = `${isLocal ? 'ws' : 'wss'}://${withScheme}`;
   }
 
-  const { protocol, hostname, port, host } = window.location;
-  const isLocalDev =
-    (hostname === 'localhost' || hostname === '127.0.0.1') && port === '3000';
-
-  if (isLocalDev) {
-    return `ws://${hostname}:4000/ws`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw new Error(`Invalid WebSocket URL: "${rawUrl}"`);
   }
 
-  const wsProtocol = protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${wsProtocol}//${host}/ws`;
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    throw new Error(
+      `Invalid WebSocket protocol "${parsed.protocol}" in "${rawUrl}". Expected ws: or wss:.`,
+    );
+  }
+
+  if (!parsed.hostname) {
+    throw new Error(`WebSocket URL is missing hostname: "${rawUrl}"`);
+  }
+
+  const trimmedPath = parsed.pathname.replace(/\/+$/, '');
+  if (!trimmedPath) {
+    parsed.pathname = '/ws';
+  } else if (!trimmedPath.endsWith('/ws')) {
+    parsed.pathname = `${trimmedPath}/ws`;
+  } else {
+    parsed.pathname = trimmedPath;
+  }
+
+  return parsed.toString();
+}
+
+export function resolveWebSocketUrl(
+  options: ResolveWebSocketUrlOptions = {},
+): string {
+  const configuredWs = process.env.NEXT_PUBLIC_WS_URL?.trim();
+  const configuredApi = process.env.NEXT_PUBLIC_API_URL?.trim();
+
+  let baseWsUrl: string;
+
+  if (configuredWs) {
+    baseWsUrl = normalizeAndValidateWebSocketUrl(configuredWs);
+  } else if (configuredApi) {
+    baseWsUrl = normalizeAndValidateWebSocketUrl(configuredApi);
+  } else if (typeof window === 'undefined') {
+    baseWsUrl = 'ws://localhost:4000/ws';
+  } else {
+    const { protocol, hostname, port, host } = window.location;
+    const isLocalDev =
+      (hostname === 'localhost' || hostname === '127.0.0.1') && port === '3000';
+
+    if (isLocalDev) {
+      baseWsUrl = `ws://${hostname}:4000/ws`;
+    } else if (hostname.endsWith('.vercel.app')) {
+      throw new Error(
+        'WebSocket URL is not configured. Set NEXT_PUBLIC_WS_URL or NEXT_PUBLIC_API_URL.',
+      );
+    } else {
+      const wsProtocol = protocol === 'https:' ? 'wss:' : 'ws:';
+      baseWsUrl = normalizeAndValidateWebSocketUrl(`${wsProtocol}//${host}/ws`);
+    }
+  }
+
+  const finalUrl = new URL(baseWsUrl);
+  const matchId = options.matchId?.trim();
+  if (matchId) {
+    finalUrl.searchParams.set('matchId', matchId);
+    if (
+      options.since !== undefined &&
+      Number.isInteger(options.since) &&
+      options.since >= 0
+    ) {
+      finalUrl.searchParams.set('since', String(options.since));
+    }
+  }
+
+  return finalUrl.toString();
 }
 
 /**

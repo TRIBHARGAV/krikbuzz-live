@@ -18,6 +18,7 @@ import {
   getMatchPlayersWithStats,
   getMatchScoreboard,
 } from '../services/matchRead.service';
+import { BallSimulator, demoBallSimulator } from '../simulator/ballSimulator';
 import { AppError } from '../utils/AppError';
 import { matchBallsQuerySchema } from '../validators/match.validator';
 
@@ -108,4 +109,31 @@ export async function askMatchController(
 
   const result = await askTheMatch(matchId, parsed.data.question);
   res.status(200).json(result);
+}
+
+/**
+ * Admin-only endpoint to trigger one simulated delivery for a match.
+ */
+export async function simulateMatchController(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  if (!req.user) {
+    throw new AppError(401, 'UNAUTHORIZED', 'Authentication is required');
+  }
+
+  const matchId = getMatchIdParam(req);
+  const simulator =
+    matchId === 'demo' ? demoBallSimulator : new BallSimulator({ matchId });
+  const result = await simulator.stepOnce();
+
+  if (!result) {
+    throw new AppError(
+      409,
+      'SIMULATOR_STEP_UNAVAILABLE',
+      `Unable to simulate a delivery for match "${matchId}"`,
+    );
+  }
+
+  res.status(201).json(result);
 }

@@ -90,7 +90,7 @@ export class WebSocketHub {
     this.replayFetcher = options.replayFetcher;
 
     this.wss = new WebSocketServer({ noServer: true });
-    this.wss.on('connection', (ws) => this.handleConnection(ws));
+    this.wss.on('connection', (ws, req) => this.handleConnection(ws, req));
   }
 
   public setReplayFetcher(fetcher?: ReplayFetcher): void {
@@ -193,7 +193,7 @@ export class WebSocketHub {
     }
   }
 
-  private handleConnection(ws: WebSocket): void {
+  private handleConnection(ws: WebSocket, req?: http.IncomingMessage): void {
     const clientId = crypto.randomUUID();
     const meta: ClientMeta = {
       clientId,
@@ -230,6 +230,36 @@ export class WebSocketHub {
       clientId,
       serverTime: new Date().toISOString(),
     });
+
+    if (req?.url) {
+      try {
+        const parsedUrl = new URL(req.url, 'http://localhost');
+        const queryMatchId = parsedUrl.searchParams.get('matchId')?.trim();
+        const rawSince =
+          parsedUrl.searchParams.get('since') ??
+          parsedUrl.searchParams.get('lastSeq');
+
+        if (queryMatchId) {
+          let lastSeq: number | undefined;
+          if (rawSince !== null && rawSince.trim() !== '') {
+            const parsedSince = Number(rawSince);
+            if (!Number.isInteger(parsedSince) || parsedSince < 0) {
+              this.sendToClient(ws, {
+                type: 'error',
+                code: 'INVALID_MESSAGE',
+                message: 'since query parameter must be a non-negative integer',
+              });
+              return;
+            }
+            lastSeq = parsedSince;
+          }
+
+          this.subscribeClient(ws, queryMatchId, lastSeq);
+        }
+      } catch {
+        // Ignore malformed query string; client can still subscribe via JSON message.
+      }
+    }
   }
 
   private handleRawMessage(ws: WebSocket, raw: RawData): void {
