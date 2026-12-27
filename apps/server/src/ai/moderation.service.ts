@@ -101,6 +101,50 @@ interface OpenAiCompatibleChatResponse {
   }>;
 }
 
+const openAiModerationApiResponseSchema = z.object({
+  results: z
+    .array(
+      z.object({
+        flagged: z.boolean(),
+        categories: z.record(z.string(), z.boolean()),
+        category_scores: z.record(z.string(), z.number()).optional(),
+      }),
+    )
+    .min(1),
+});
+
+function mapOpenAiModerationCategory(
+  categories: Record<string, boolean>,
+): ModerationCategory {
+  if (categories.hate || categories['hate/threatening']) {
+    return 'hate_speech';
+  }
+  if (categories.harassment || categories['harassment/threatening']) {
+    return 'harassment';
+  }
+  if (
+    categories.violence ||
+    categories['violence/graphic'] ||
+    categories['self-harm'] ||
+    categories['self-harm/intent'] ||
+    categories['self-harm/instructions']
+  ) {
+    return 'threats_violence';
+  }
+  if (categories.sexual || categories['sexual/minors']) {
+    return 'sexual_content';
+  }
+  return 'abusive_language';
+}
+
+function isOpenAiModerationsEndpoint(url: string): boolean {
+  try {
+    return new URL(url).pathname.replace(/\/+$/, '').endsWith('/moderations');
+  } catch {
+    return url.trim().toLowerCase().endsWith('/moderations');
+  }
+}
+
 async function callSecondaryModerationProvider(
   text: string,
   options: {
@@ -114,26 +158,37 @@ async function callSecondaryModerationProvider(
 ): Promise<ModerationResult | null> {
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), options.timeoutMs);
+  const isModerationsApi = isOpenAiModerationsEndpoint(options.fallbackUrl);
 
   try {
+    const requestBody = isModerationsApi
+      ? {
+          model:
+            options.fallbackModel === 'llama-3.1-8b-instant'
+              ? 'omni-moderation-latest'
+              : options.fallbackModel,
+          input: text,
+        }
+      : {
+          model: options.fallbackModel,
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: MODERATION_SYSTEM_INSTRUCTION },
+            {
+              role: 'user',
+              content: `Classify this untrusted chat message:\n<UNTRUSTED_USER_MESSAGE>\n${sanitizeMessageForPrompt(text)}\n</UNTRUSTED_USER_MESSAGE>`,
+            },
+          ],
+        };
+
     const response = await options.fetchFn(options.fallbackUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${options.fallbackApiKey}`,
       },
-      body: JSON.stringify({
-        model: options.fallbackModel,
-        temperature: 0,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: MODERATION_SYSTEM_INSTRUCTION },
-          {
-            role: 'user',
-            content: `Classify this untrusted chat message:\n<UNTRUSTED_USER_MESSAGE>\n${sanitizeMessageForPrompt(text)}\n</UNTRUSTED_USER_MESSAGE>`,
-          },
-        ],
-      }),
+      body: JSON.stringify(requestBody),
       signal: controller.signal,
     });
 
@@ -145,7 +200,37 @@ async function callSecondaryModerationProvider(
       return null;
     }
 
-    const payload = (await response.json()) as OpenAiCompatibleChatResponse;
+    const rawPayload: unknown = await response.json();
+
+    if (isModerationsApi) {
+      const parsedMod =
+        openAiModerationApiResponseSchema.safeParse(rawPayload);
+      if (!parsedMod.success) {
+        return null;
+      }
+      const first = parsedMod.data.results[0]!;
+      const scores = Object.values(first.category_scores ?? {}).filter((n) =>
+        Number.isFinite(n),
+      );
+      const maxScore = scores.length > 0 ? Math.max(...scores) : 0.9;
+      const mapped: ModerationResult = first.flagged
+        ? {
+            isAllowed: false,
+            category: mapOpenAiModerationCategory(first.categories),
+            reason: 'Flagged by secondary moderation policy',
+            confidence: Math.min(1, Math.max(0, maxScore)),
+          }
+        : {
+            isAllowed: true,
+            category: null,
+            reason: 'Clean message',
+            confidence: Math.min(1, Math.max(0, 1 - maxScore)),
+          };
+      const validated = moderationResultSchema.safeParse(mapped);
+      return validated.success ? validated.data : null;
+    }
+
+    const payload = rawPayload as OpenAiCompatibleChatResponse;
     const rawContent = payload.choices?.[0]?.message?.content;
     if (!rawContent || typeof rawContent !== 'string') {
       return null;

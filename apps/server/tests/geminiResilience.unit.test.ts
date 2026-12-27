@@ -493,4 +493,46 @@ describe('Gemini Quota Resilience & Deterministic DB Fallback', () => {
       primaryCooldownActive: false,
     });
   });
+
+  it('supports OpenAI /v1/moderations (omni-moderation-latest) as secondary provider', async () => {
+    const openAiModFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 429 } }), { status: 429 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 'modr-1',
+            model: 'omni-moderation-latest',
+            results: [
+              {
+                flagged: true,
+                categories: { harassment: true, hate: false },
+                category_scores: { harassment: 0.94, hate: 0.01 },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const res = await moderateChatMessage('Stop harassing players!', {
+      matchId: 'demo',
+      apiKey: 'test-key',
+      fallbackUrl: 'https://api.openai.com/v1/moderations',
+      fallbackApiKey: 'oa-test-key',
+      fetchImpl: openAiModFetch as unknown as typeof fetch,
+    });
+
+    expect(res.isAllowed).toBe(false);
+    expect(res.category).toBe('harassment');
+    expect(res.confidence).toBeCloseTo(0.94, 2);
+
+    const [, init] = openAiModFetch.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      model: 'omni-moderation-latest',
+      input: 'Stop harassing players!',
+    });
+  });
 });

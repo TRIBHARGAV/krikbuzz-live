@@ -48,9 +48,8 @@ function makeDelivery(seq: number): PersistDeliveryResult {
   };
 }
 
-describe('50-Client Concurrent WebSocket Load & Reconnect Test', () => {
-  it('delivers 100% of broadcasts under 1s with zero gaps/duplicates and recovers on reconnect', async () => {
-    const CLIENT_COUNT = 50;
+describe('Concurrent WebSocket Load & Reconnect Tests (50 & 100 Clients)', () => {
+  async function runConcurrentLoadTest(clientCount: number): Promise<void> {
     const BALL_COUNT = 10;
     const history: PersistDeliveryResult[] = [];
 
@@ -70,23 +69,20 @@ describe('50-Client Concurrent WebSocket Load & Reconnect Test', () => {
     const { port } = server.address() as AddressInfo;
 
     const receivedSeqs: number[][] = Array.from(
-      { length: CLIENT_COUNT },
+      { length: clientCount },
       () => [],
     );
     const latenciesMs: number[] = [];
 
     try {
-      // Connect 50 concurrent WebSocket clients via /ws?matchId=demo&since=0
       const sockets = await Promise.all(
-        Array.from({ length: CLIENT_COUNT }, (_, idx) => {
+        Array.from({ length: clientCount }, (_, idx) => {
           return new Promise<WebSocket>((resolve, reject) => {
             const ws = new WebSocket(
               `ws://127.0.0.1:${port}/ws?matchId=demo&since=0`,
             );
             ws.on('message', (raw) => {
-              const msg = JSON.parse(String(raw)) as WsServerMessage & {
-                sentAtMs?: number;
-              };
+              const msg = JSON.parse(String(raw)) as WsServerMessage;
               if (msg.type === 'replay_complete') {
                 resolve(ws);
               } else if (msg.type === 'ball' || msg.type === 'ball_delivery') {
@@ -98,9 +94,8 @@ describe('50-Client Concurrent WebSocket Load & Reconnect Test', () => {
         }),
       );
 
-      expect(hub.getRoomClientCount('demo')).toBe(CLIENT_COUNT);
+      expect(hub.getRoomClientCount('demo')).toBe(clientCount);
 
-      // Broadcast 10 sequential deliveries and measure per-client delivery latency
       for (let seq = 1; seq <= BALL_COUNT; seq += 1) {
         const delivery = makeDelivery(seq);
         history.push(delivery);
@@ -120,15 +115,13 @@ describe('50-Client Concurrent WebSocket Load & Reconnect Test', () => {
         });
       }
 
-      // Verify 100% delivery, zero gaps, zero duplicates across all 50 clients
-      for (let idx = 0; idx < CLIENT_COUNT; idx += 1) {
+      for (let idx = 0; idx < clientCount; idx += 1) {
         expect(receivedSeqs[idx]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       }
 
       const maxLatencyMs = Math.max(...latenciesMs);
       expect(maxLatencyMs).toBeLessThan(1000);
 
-      // Force-disconnect client 0 and verify reconnect replay from since=6 recovers 7..10
       sockets[0]?.close();
       const replayedSeqs: number[] = [];
       await new Promise<void>((resolve, reject) => {
@@ -157,5 +150,13 @@ describe('50-Client Concurrent WebSocket Load & Reconnect Test', () => {
       await hub.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  }
+
+  it('delivers 100% of broadcasts under 1s across 50 concurrent clients', async () => {
+    await runConcurrentLoadTest(50);
   }, 20_000);
+
+  it('delivers 100% of broadcasts under 1s across 100 concurrent clients', async () => {
+    await runConcurrentLoadTest(100);
+  }, 25_000);
 });

@@ -191,6 +191,32 @@ export function answerMatchQuestionFromDb(
     return `${inn.battingTeam} have lost ${inn.wickets} wicket(s) in innings ${inn.inningsNumber} (${inn.totalRuns}/${inn.wickets} in ${inn.overs} overs).`;
   }
 
+  if (
+    /\b(compare|comparison|both\s*teams|innings\s*1\s*vs|who\s*is\s*ahead)\b/.test(
+      q,
+    )
+  ) {
+    if (context.inningsSummary.length === 0) {
+      return 'Team comparison is unavailable because no innings data was found.';
+    }
+    return `Innings summary: ${context.inningsSummary
+      .map(
+        (i) =>
+          `Innings ${i.inningsNumber} (${i.battingTeam}): ${i.totalRuns}/${i.wickets} in ${i.overs} overs (CRR ${i.currentRunRate.toFixed(2)})`,
+      )
+      .join(' | ')}.`;
+  }
+
+  if (/\b(previous\s*over|last\s*over)\b/.test(q)) {
+    const recent = context.recentDeliveries.slice(0, 6);
+    if (recent.length === 0) {
+      return 'No previous over deliveries are available in the current match data.';
+    }
+    const recentRuns = recent.reduce((sum, d) => sum + d.totalRuns, 0);
+    const recentWickets = recent.filter((d) => d.wicket).length;
+    return `Last ${recent.length} deliveries yielded ${recentRuns} run(s) and ${recentWickets} wicket(s): ${recent.slice(0, 3).map(formatRecentDeliveryLine).join('; ')}.`;
+  }
+
   if (/\b(over|overs|ball|balls)\b/.test(q)) {
     if (inn) {
       return `Match is in innings ${inn.inningsNumber} at ${inn.overs} overs (${inn.legalBalls} legal balls bowled), score ${inn.totalRuns}/${inn.wickets}.`;
